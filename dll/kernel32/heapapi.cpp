@@ -48,8 +48,8 @@ LPVOID heapAllocFromRecord(HeapObject *record, DWORD dwFlags, SIZE_T dwBytes) {
 	}
 	const bool zeroMemory = (dwFlags & HEAP_ZERO_MEMORY) != 0;
 	const SIZE_T requestSize = std::max<SIZE_T>(1, dwBytes);
-	void *mem =
-		record->heap ? record->heap->malloc(requestSize, zeroMemory) : wibo::heap::guestMalloc(requestSize, zeroMemory);
+	void *mem = record->heap ? record->heap->mallocOnOwnerThread(requestSize, zeroMemory)
+							 : wibo::heap::guestMalloc(requestSize, zeroMemory);
 	if (!mem) {
 		kernel32::setLastError(ERROR_NOT_ENOUGH_MEMORY);
 		return nullptr;
@@ -222,7 +222,7 @@ LPVOID WINAPI HeapReAlloc(HANDLE hHeap, DWORD dwFlags, LPVOID lpMem, SIZE_T dwBy
 		return lpMem;
 	}
 
-	void *ret = record->heap ? record->heap->realloc(lpMem, requestSize, zeroMemory)
+	void *ret = record->heap ? record->heap->reallocOnOwnerThread(lpMem, requestSize, zeroMemory)
 							 : wibo::heap::guestRealloc(lpMem, requestSize, zeroMemory);
 	if (isExecutableHeap(record)) {
 		tryMarkExecutable(ret);

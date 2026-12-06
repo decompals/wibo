@@ -725,6 +725,12 @@ void *Heap::realloc(void *ptr, size_t newSize, bool zero) {
 	return doRealloc(internal, ptr, newSize, zero);
 }
 
+void *Heap::mallocOnOwnerThread(size_t size, bool zero) { return doAlloc(internal, size, zero); }
+
+void *Heap::reallocOnOwnerThread(void *ptr, size_t newSize, bool zero) {
+	return doRealloc(internal, ptr, newSize, zero);
+}
+
 // NOLINTNEXTLINE(readability-convert-member-functions-to-static)
 bool Heap::free(void *ptr) { return doFree(ptr); }
 

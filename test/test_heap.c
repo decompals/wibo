@@ -160,6 +160,28 @@ static DWORD WINAPI churnProcessHeap(LPVOID param) {
 	return 0;
 }
 
+static DWORD WINAPI allocFromAnotherThread(LPVOID param) {
+	return HeapAlloc((HANDLE)param, 0, 16) == NULL && GetLastError() == ERROR_INVALID_HANDLE;
+}
+
+// A private heap is a mimalloc heap, which only its own thread may use; wibo refuses other threads (Windows allows
+// them). The creating thread has used it first, so a cached owner check would show here.
+static void test_private_heap_refuses_other_threads() {
+	HANDLE heap = HeapCreate(0, 0, 0);
+	TEST_CHECK(heap != NULL);
+	void *block = HeapAlloc(heap, 0, 16);
+	TEST_CHECK(block != NULL);
+	HANDLE thread = CreateThread(NULL, 0, allocFromAnotherThread, heap, 0, NULL);
+	TEST_CHECK(thread != NULL);
+	TEST_CHECK_EQ(WAIT_OBJECT_0, WaitForSingleObject(thread, INFINITE));
+	DWORD refused = 0;
+	TEST_CHECK(GetExitCodeThread(thread, &refused));
+	TEST_CHECK_EQ(1, refused);
+	TEST_CHECK(CloseHandle(thread));
+	TEST_CHECK(HeapFree(heap, 0, block));
+	TEST_CHECK(HeapDestroy(heap));
+}
+
 static void test_process_heap_from_two_threads() {
 	LONG failures = 0;
 	HANDLE thread = CreateThread(NULL, 0, churnProcessHeap, (LPVOID)&failures, 0, NULL);
@@ -214,6 +236,9 @@ int main(void) {
 		test_destroyed_heap(); // wibo's own behavior; it faults on Windows
 	}
 	test_process_heap_from_two_threads();
+	if (!isRunningUnderWine()) {
+		test_private_heap_refuses_other_threads(); // wibo's own behavior; Windows allows it
+	}
 	test_basics();
 	test_large_alloc();
 	test_heap_expansion();

@@ -243,6 +243,9 @@ HANDLE WINAPI CreateFileMappingA(HANDLE hFile, LPSECURITY_ATTRIBUTES lpFileMappi
 	(void)lpName;
 
 	uint64_t size = (static_cast<uint64_t>(dwMaximumSizeHigh) << 32) | dwMaximumSizeLow;
+	// Sections are always mapped committed, so SEC_COMMIT is what happens anyway and SEC_RESERVE gets more than it
+	// asked for; the later commits it expects are accepted by VirtualAlloc.
+	flProtect &= ~(SEC_RESERVE | SEC_COMMIT);
 	if (flProtect != PAGE_READONLY && flProtect != PAGE_READWRITE && flProtect != PAGE_WRITECOPY) {
 		DEBUG_LOG("CreateFileMappingA: unsupported protection 0x%x\n", flProtect);
 		setLastError(ERROR_INVALID_PARAMETER);
@@ -581,6 +584,19 @@ BOOL WINAPI FlushViewOfFile(LPCVOID lpBaseAddress, SIZE_T dwNumberOfBytesToFlush
 LPVOID WINAPI VirtualAlloc(LPVOID lpAddress, SIZE_T dwSize, DWORD flAllocationType, DWORD flProtect) {
 	HOST_CONTEXT_GUARD();
 	DEBUG_LOG("VirtualAlloc(%p, %zu, %u, %u)\n", lpAddress, dwSize, flAllocationType, flProtect);
+
+	// Committing pages of a SEC_RESERVE section's view: the view is already committed (see CreateFileMappingA).
+	if (lpAddress && (flAllocationType & MEM_COMMIT) && !(flAllocationType & MEM_RESERVE)) {
+		uintptr_t start = reinterpret_cast<uintptr_t>(lpAddress);
+		std::lock_guard guard(g_viewInfoMutex);
+		for (const auto &entry : g_viewInfo) {
+			const ViewInfo &view = entry.second;
+			if (start >= view.viewBase && start + dwSize <= view.viewBase + view.viewLength) {
+				DEBUG_LOG("-> inside a mapped view, already committed\n");
+				return lpAddress;
+			}
+		}
+	}
 
 	void *base = lpAddress;
 	std::size_t size = static_cast<std::size_t>(dwSize);

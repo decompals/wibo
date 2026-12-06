@@ -614,7 +614,14 @@ void *doAlloc(wibo::detail::HeapInternal &internal, size_t size, bool zero) {
 		return addr;
 	}
 	return tryWithAnyArena(internal, [size, zero](mi_heap_t *heap, uint32_t) {
+#if UINTPTR_MAX > 0xffffffffu
+		// In a 64-bit build every mimalloc block is 8-byte aligned, which is all HeapAlloc promises, and mimalloc's
+		// _aligned calls take their fast path only up to 1 KiB. A 32-bit build needs them: there mimalloc aligns small
+		// blocks to 4 bytes.
+		return (zero ? mi_heap_zalloc : mi_heap_malloc)(heap, size);
+#else
 		return (zero ? mi_heap_zalloc_aligned : mi_heap_malloc_aligned)(heap, size, 8);
+#endif
 	});
 }
 
@@ -658,7 +665,12 @@ void *doRealloc(wibo::detail::HeapInternal &internal, void *ptr, size_t newSize,
 		return ret;
 	}
 	return tryWithAnyArena(internal, [ptr, newSize, zero](mi_heap_t *heap, uint32_t) {
+#if UINTPTR_MAX > 0xffffffffu
+		// As in doAlloc.
+		return (zero ? mi_heap_rezalloc : mi_heap_realloc)(heap, ptr, newSize);
+#else
 		return (zero ? mi_heap_rezalloc_aligned : mi_heap_realloc_aligned)(heap, ptr, newSize, 8);
+#endif
 	});
 }
 

@@ -170,6 +170,44 @@ static void test_process_heap_from_two_threads() {
 	TEST_CHECK_EQ(0, failures);
 }
 
+// HeapAlloc and HeapReAlloc return 8-byte aligned blocks on 32-bit Windows, at every size. Several blocks of each
+// small size are held at once, so blocks laid out back to back in one size class are checked too.
+static void test_alignment_on_heap(HANDLE heap) {
+	enum { kCount = 8 };
+	void *blocks[kCount];
+	for (SIZE_T size = 1; size <= 64; ++size) {
+		for (int i = 0; i < kCount; ++i) {
+			blocks[i] = HeapAlloc(heap, 0, size);
+			TEST_CHECK(blocks[i] != NULL);
+			TEST_CHECK(((uintptr_t)blocks[i] & 7) == 0);
+		}
+		for (int i = 0; i < kCount; ++i) {
+			void *grown = HeapReAlloc(heap, 0, blocks[i], size * 3 + 1);
+			TEST_CHECK(grown != NULL);
+			TEST_CHECK(((uintptr_t)grown & 7) == 0);
+			blocks[i] = grown;
+		}
+		for (int i = 0; i < kCount; ++i) {
+			TEST_CHECK(HeapFree(heap, 0, blocks[i]));
+		}
+	}
+	static const SIZE_T kLargeSizes[] = {1000, 1025, 2000, 4097, 70001};
+	for (size_t i = 0; i < sizeof(kLargeSizes) / sizeof(kLargeSizes[0]); ++i) {
+		void *block = HeapAlloc(heap, HEAP_ZERO_MEMORY, kLargeSizes[i]);
+		TEST_CHECK(block != NULL);
+		TEST_CHECK(((uintptr_t)block & 7) == 0);
+		TEST_CHECK(HeapFree(heap, 0, block));
+	}
+}
+
+static void test_alignment() {
+	test_alignment_on_heap(GetProcessHeap());
+	HANDLE privateHeap = HeapCreate(0, 0, 0);
+	TEST_CHECK(privateHeap != NULL);
+	test_alignment_on_heap(privateHeap);
+	TEST_CHECK(HeapDestroy(privateHeap));
+}
+
 int main(void) {
 	test_switching_heaps();
 	if (!isRunningUnderWine()) {
@@ -179,5 +217,6 @@ int main(void) {
 	test_basics();
 	test_large_alloc();
 	test_heap_expansion();
+	test_alignment();
 	return EXIT_SUCCESS;
 }

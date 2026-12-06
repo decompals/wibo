@@ -180,6 +180,10 @@ inline bool isPseudoCurrentThreadHandle(HANDLE h) { return h == kPseudoCurrentTh
 void tryMarkExecutable(void *mem);
 void setLastErrorFromErrno();
 [[noreturn]] void exitInternal(DWORD exitCode);
+// RtlUnwind's work: call the handlers above targetFrame unwinding and unlink them. Returns the host stack pointer
+// to give back to the guest if the unwind abandons a RaiseException dispatch (its catch resumes without
+// returning), else 0.
+uintptr_t unwindToFrame(GUEST_PTR targetFrame, GUEST_PTR exceptionRecord);
 
 DWORD getLastError();
 void setLastError(DWORD error);

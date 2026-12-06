@@ -548,6 +548,18 @@ if (WIBO_ENABLE_FIXTURE_TESTS)
         wibo_add_fixture_bin(NAME test_sync_ex SOURCES test/test_sync_ex.c)
         wibo_add_fixture_bin(NAME test_wait_on_address SOURCES test/test_wait_on_address.c COMPILE_OPTIONS -lsynchronization)
         wibo_add_fixture_bin(NAME test_env_strings SOURCES test/test_env_strings.c)
+        # test_curdir runs from a directory entered through a symbolic link, named on its command line.
+        set(test_curdir_exe ${WIBO_TEST_BIN_DIR}/test_curdir.exe)
+        add_custom_command(
+            OUTPUT ${test_curdir_exe}
+            COMMAND ${WIBO_MINGW_CC} -Wall -Wextra -O2 -I${CMAKE_CURRENT_SOURCE_DIR}/test -o ${test_curdir_exe} test/test_curdir.c
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+            DEPENDS test/test_curdir.c)
+        list(APPEND WIBO_TEST_FIXTURES ${test_curdir_exe})
+        add_test(NAME wibo.test_curdir
+            COMMAND sh -c "ln -sfn \"$1\" \"$2\" && cd \"$2\" && exec \"$3\" \"$4\" \"$2\"" sh
+                    ${WIBO_TEST_BIN_DIR} ${CMAKE_CURRENT_BINARY_DIR}/test_curdir_link $<TARGET_FILE:wibo> ${test_curdir_exe})
+        set_tests_properties(wibo.test_curdir PROPERTIES DEPENDS wibo.build_fixtures)
         wibo_add_fixture_bin(NAME test_openthreadtoken SOURCES test/test_openthreadtoken.c COMPILE_OPTIONS -ladvapi32)
 
         # DLLs for fixture tests

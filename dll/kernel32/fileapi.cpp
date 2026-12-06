@@ -146,7 +146,7 @@ bool computeFullPath(const std::string &input, FullPathInfo &outInfo) {
 
 	if (windowsRootLength(path) == 0) {
 		std::error_code ec;
-		std::filesystem::path hostCwd = std::filesystem::current_path(ec);
+		std::filesystem::path hostCwd = files::currentDirectory(ec);
 		if (ec) {
 			kernel32::setLastError(wibo::winErrorFromErrno(ec.value()));
 			return false;

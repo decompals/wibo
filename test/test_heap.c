@@ -101,7 +101,81 @@ static void test_heap_expansion() {
 	TEST_CHECK(HeapDestroy(heap));
 }
 
+static BOOL isRunningUnderWine(void) {
+	HMODULE hNtdll = GetModuleHandleW(L"ntdll.dll");
+	return hNtdll != NULL && GetProcAddress(hNtdll, "wine_get_version") != NULL;
+}
+
+// HeapAlloc and HeapFree remember the last heap a thread used. Switching between heaps, destroying one, and two threads
+// sharing the process heap must all behave as without that.
+static void test_switching_heaps() {
+	HANDLE a = HeapCreate(0, 0, 0);
+	HANDLE b = HeapCreate(0, 0, 0);
+	TEST_CHECK(a != NULL && b != NULL);
+	for (int i = 0; i < 1000; i++) {
+		void *pa = HeapAlloc(a, 0, 24);
+		void *pb = HeapAlloc(b, 0, 40);
+		TEST_CHECK(pa != NULL && pb != NULL);
+		TEST_CHECK(HeapFree(a, 0, pa));
+		TEST_CHECK(HeapFree(b, 0, pb));
+	}
+	TEST_CHECK(HeapDestroy(b));
+	TEST_CHECK(HeapAlloc(a, 0, 8) != NULL);
+	TEST_CHECK(HeapDestroy(a));
+}
+
+static void test_destroyed_heap() {
+	HANDLE heap = HeapCreate(0, 0, 0);
+	TEST_CHECK(heap != NULL);
+	void *block = HeapAlloc(heap, 0, 16);
+	TEST_CHECK(block != NULL);
+	TEST_CHECK(HeapFree(heap, 0, block));
+	TEST_CHECK(HeapDestroy(heap));
+
+	// Not valid on Windows, where it faults; wibo refuses it, and must go on refusing it once it has used the heap.
+	SetLastError(0);
+	TEST_CHECK(HeapAlloc(heap, 0, 16) == NULL);
+	TEST_CHECK_EQ(ERROR_INVALID_HANDLE, GetLastError());
+}
+
+static DWORD WINAPI churnProcessHeap(LPVOID param) {
+	volatile LONG *failures = (volatile LONG *)param;
+	HANDLE heap = GetProcessHeap();
+	void *keep[16] = {0};
+	for (int i = 0; i < 200000; i++) {
+		int slot = i & 15;
+		if (keep[slot] && !HeapFree(heap, 0, keep[slot])) {
+			InterlockedIncrement(failures);
+		}
+		keep[slot] = HeapAlloc(heap, 0, 16 + (i % 100));
+		if (!keep[slot]) {
+			InterlockedIncrement(failures);
+		}
+	}
+	for (int i = 0; i < 16; i++) {
+		if (keep[i]) {
+			HeapFree(heap, 0, keep[i]);
+		}
+	}
+	return 0;
+}
+
+static void test_process_heap_from_two_threads() {
+	LONG failures = 0;
+	HANDLE thread = CreateThread(NULL, 0, churnProcessHeap, (LPVOID)&failures, 0, NULL);
+	TEST_CHECK(thread != NULL);
+	churnProcessHeap((LPVOID)&failures);
+	TEST_CHECK_EQ(WAIT_OBJECT_0, WaitForSingleObject(thread, INFINITE));
+	TEST_CHECK(CloseHandle(thread));
+	TEST_CHECK_EQ(0, failures);
+}
+
 int main(void) {
+	test_switching_heaps();
+	if (!isRunningUnderWine()) {
+		test_destroyed_heap(); // wibo's own behavior; it faults on Windows
+	}
+	test_process_heap_from_two_threads();
 	test_basics();
 	test_large_alloc();
 	test_heap_expansion();

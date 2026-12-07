@@ -10,6 +10,7 @@
 #include "kernel32/internal.h"
 #include "kernel32/minwinbase.h"
 #include "kernel32/processthreadsapi.h"
+#include "kernel32/timeutil.h"
 #include "modules.h"
 #include "processes.h"
 #include "strutil.h"
@@ -562,11 +563,15 @@ NTSTATUS WINAPI NtQuerySystemTime(PLARGE_INTEGER SystemTime) {
 		return STATUS_ACCESS_VIOLATION;
 	}
 
-	using HundredNanoseconds = std::chrono::duration<long long, std::ratio<1, 10000000>>;
-	auto now = std::chrono::system_clock::now().time_since_epoch();
-	auto sinceUnix = std::chrono::duration_cast<HundredNanoseconds>(now).count();
-	ULONGLONG fileTime = kUnixEpochAsFileTime + static_cast<ULONGLONG>(sinceUnix);
-	SystemTime->QuadPart = static_cast<LONGLONG>(fileTime);
+	if (auto ticks = wibo::fixedWallClockTicks()) {
+		SystemTime->QuadPart = static_cast<LONGLONG>(*ticks);
+	} else {
+		using HundredNanoseconds = std::chrono::duration<long long, std::ratio<1, 10000000>>;
+		auto now = std::chrono::system_clock::now().time_since_epoch();
+		auto sinceUnix = std::chrono::duration_cast<HundredNanoseconds>(now).count();
+		ULONGLONG fileTime = kUnixEpochAsFileTime + static_cast<ULONGLONG>(sinceUnix);
+		SystemTime->QuadPart = static_cast<LONGLONG>(fileTime);
+	}
 
 	DEBUG_LOG("-> 0x%x\n", STATUS_SUCCESS);
 	return STATUS_SUCCESS;

@@ -74,6 +74,12 @@ wibo --cmdline 'test.exe a b c' path/to/test.exe
 wibo -- test.exe a b c
 ```
 
+### Reproducible timestamps
+
+Set `SOURCE_DATE_EPOCH` to a nonnegative Unix timestamp in seconds to freeze
+the guest wall clock. Set `TZ=UTC0` to use UTC for local time. 
+GetTickCount() still advances, and host file timestamps are unaffected.
+
 ## Tests
 
 Self-checking Windows fixtures run through CTest. They require a 32-bit MinGW cross toolchain (`i686-w64-mingw32-gcc` and `i686-w64-mingw32-windres`).

@@ -7,8 +7,11 @@
 #include "ntdll.h"
 #include "timeutil.h"
 
+#include <charconv>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <string_view>
 #include <sys/time.h>
 
 namespace {
@@ -21,6 +24,8 @@ constexpr DWORD kMajorVersion = 6;
 constexpr DWORD kMinorVersion = 2;
 constexpr DWORD kBuildNumber = 0;
 
+std::optional<time_t> g_fixedWallClock;
+
 DWORD_PTR computeSystemProcessorMask(unsigned int cpuCount) {
 	const auto maskWidth = static_cast<unsigned int>(sizeof(DWORD_PTR) * 8);
 	if (cpuCount >= maskWidth) {
@@ -31,6 +36,37 @@ DWORD_PTR computeSystemProcessorMask(unsigned int cpuCount) {
 }
 
 } // namespace
+
+namespace wibo {
+
+bool initWallClock() {
+	const char *value = std::getenv("SOURCE_DATE_EPOCH");
+	if (!value) {
+		return true;
+	}
+	const std::string_view epoch(value);
+	uint64_t seconds;
+	const auto end = epoch.data() + epoch.size();
+	const auto result = std::from_chars(epoch.data(), end, seconds);
+	constexpr uint64_t kMaxFileTimeSeconds = (MAX_VALID_FILETIME - 1 - UNIX_TIME_ZERO) / HUNDRED_NS_PER_SECOND;
+	if (result.ec != std::errc{} || result.ptr != end || seconds > kMaxFileTimeSeconds ||
+		seconds > static_cast<uint64_t>(std::numeric_limits<time_t>::max())) {
+		return false;
+	}
+	g_fixedWallClock = static_cast<time_t>(seconds);
+	return true;
+}
+
+time_t wallClockSeconds() { return g_fixedWallClock ? *g_fixedWallClock : std::time(nullptr); }
+
+std::optional<uint64_t> fixedWallClockTicks() {
+	if (!g_fixedWallClock) {
+		return std::nullopt;
+	}
+	return UNIX_TIME_ZERO + static_cast<uint64_t>(*g_fixedWallClock) * HUNDRED_NS_PER_SECOND;
+}
+
+} // namespace wibo
 
 namespace kernel32 {
 
@@ -78,7 +114,7 @@ void WINAPI GetSystemTime(LPSYSTEMTIME lpSystemTime) {
 		return;
 	}
 
-	time_t now = time(nullptr);
+	time_t now = wibo::wallClockSeconds();
 	struct tm tmUtc{};
 #if defined(_GNU_SOURCE) || defined(__APPLE__)
 	gmtime_r(&now, &tmUtc);
@@ -107,7 +143,7 @@ void WINAPI GetLocalTime(LPSYSTEMTIME lpSystemTime) {
 		return;
 	}
 
-	time_t now = time(nullptr);
+	time_t now = wibo::wallClockSeconds();
 	struct tm tmLocal{};
 #if defined(_GNU_SOURCE) || defined(__APPLE__)
 	localtime_r(&now, &tmLocal);
@@ -133,6 +169,10 @@ void WINAPI GetSystemTimeAsFileTime(LPFILETIME lpSystemTimeAsFileTime) {
 	HOST_CONTEXT_GUARD();
 	DEBUG_LOG("GetSystemTimeAsFileTime(%p)\n", lpSystemTimeAsFileTime);
 	if (!lpSystemTimeAsFileTime) {
+		return;
+	}
+	if (auto ticks = wibo::fixedWallClockTicks()) {
+		*lpSystemTimeAsFileTime = fileTimeFromDuration(*ticks);
 		return;
 	}
 

@@ -3,6 +3,7 @@
 #include "entry_trampolines.h"
 #include "files.h"
 #include "heap.h"
+#include "kernel32/timeutil.h"
 #include "modules.h"
 #include "processes.h"
 #include "setup.h"
@@ -316,6 +317,11 @@ int main(int argc, char **argv) {
 
 	if (const char *debugIndentEnv = getenv("WIBO_DEBUG_INDENT")) {
 		wibo::debugIndent = std::stoul(debugIndentEnv);
+	}
+
+	if (!wibo::initWallClock()) {
+		fprintf(stderr, "Error: SOURCE_DATE_EPOCH must be nonnegative decimal seconds in the supported range.\n");
+		return 1;
 	}
 
 	files::init();

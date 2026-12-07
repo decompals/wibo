@@ -42,6 +42,10 @@ class Heap {
 	void *malloc(size_t size, bool zero = false);
 	void *realloc(void *ptr, size_t newSize, bool zero = false);
 	bool free(void *ptr);
+	// As malloc and realloc, for a caller that has already checked this thread created the heap (HeapAlloc and
+	// HeapReAlloc, through HeapObject::canAccess), so they skip the second thread id check.
+	void *mallocOnOwnerThread(size_t size, bool zero);
+	void *reallocOnOwnerThread(void *ptr, size_t newSize, bool zero);
 
   private:
 	uint32_t threadId;

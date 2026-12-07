@@ -48,8 +48,8 @@ LPVOID heapAllocFromRecord(HeapObject *record, DWORD dwFlags, SIZE_T dwBytes) {
 	}
 	const bool zeroMemory = (dwFlags & HEAP_ZERO_MEMORY) != 0;
 	const SIZE_T requestSize = std::max<SIZE_T>(1, dwBytes);
-	void *mem =
-		record->heap ? record->heap->malloc(requestSize, zeroMemory) : wibo::heap::guestMalloc(requestSize, zeroMemory);
+	void *mem = record->heap ? record->heap->mallocOnOwnerThread(requestSize, zeroMemory)
+							 : wibo::heap::guestMalloc(requestSize, zeroMemory);
 	if (!mem) {
 		kernel32::setLastError(ERROR_NOT_ENOUGH_MEMORY);
 		return nullptr;
@@ -58,6 +58,34 @@ LPVOID heapAllocFromRecord(HeapObject *record, DWORD dwFlags, SIZE_T dwBytes) {
 		kernel32::tryMarkExecutable(mem);
 	}
 	return mem;
+}
+
+// The last heap handle this thread used, with its object, so that repeated calls on one heap skip the handle-table
+// lookup (a shared lock and a reference count) and the owner check. The entry is filled only after canAccess()
+// passed on this thread. What canAccess() reads does not change for the object's life, except heap, which only
+// HeapDestroy clears, and HeapDestroy also releases the handle. Any release makes every thread look its handle up
+// again, because a released handle's value can be given to another object. The Pin keeps the cached object alive.
+struct HeapCache {
+	HANDLE handle = NO_HANDLE;
+	uint64_t releases = 0;
+	Pin<HeapObject> record;
+};
+thread_local HeapCache t_heapCache;
+
+HeapObject *accessibleHeap(HANDLE hHeap) {
+	HeapCache &cache = t_heapCache;
+	const uint64_t releases = wibo::handles().releases();
+	if (cache.record && cache.handle == hHeap && cache.releases == releases) {
+		return cache.record.get();
+	}
+	auto record = wibo::handles().getAs<HeapObject>(hHeap);
+	if (!record || !record->canAccess()) {
+		return nullptr;
+	}
+	cache.handle = hHeap;
+	cache.releases = releases;
+	cache.record = std::move(record);
+	return cache.record.get();
 }
 
 } // namespace
@@ -139,13 +167,13 @@ BOOL WINAPI HeapSetInformation(HANDLE HeapHandle, HEAP_INFORMATION_CLASS HeapInf
 LPVOID WINAPI HeapAlloc(HANDLE hHeap, DWORD dwFlags, SIZE_T dwBytes) {
 	HOST_CONTEXT_GUARD();
 	VERBOSE_LOG("HeapAlloc(%p, 0x%x, %zu) ", hHeap, dwFlags, dwBytes);
-	auto record = wibo::handles().getAs<HeapObject>(hHeap);
-	if (!record || !record->canAccess()) {
+	HeapObject *record = accessibleHeap(hHeap);
+	if (!record) {
 		VERBOSE_LOG("-> NULL\n");
 		setLastError(ERROR_INVALID_HANDLE);
 		return nullptr;
 	}
-	void *mem = heapAllocFromRecord(record.get(), dwFlags, dwBytes);
+	void *mem = heapAllocFromRecord(record, dwFlags, dwBytes);
 	VERBOSE_LOG("-> %p\n", mem);
 	return mem;
 }
@@ -153,14 +181,14 @@ LPVOID WINAPI HeapAlloc(HANDLE hHeap, DWORD dwFlags, SIZE_T dwBytes) {
 LPVOID WINAPI HeapReAlloc(HANDLE hHeap, DWORD dwFlags, LPVOID lpMem, SIZE_T dwBytes) {
 	HOST_CONTEXT_GUARD();
 	VERBOSE_LOG("HeapReAlloc(%p, 0x%x, %p, %zu) ", hHeap, dwFlags, lpMem, dwBytes);
-	auto record = wibo::handles().getAs<HeapObject>(hHeap);
-	if (!record || !record->canAccess()) {
+	HeapObject *record = accessibleHeap(hHeap);
+	if (!record) {
 		VERBOSE_LOG("-> NULL\n");
 		setLastError(ERROR_INVALID_HANDLE);
 		return nullptr;
 	}
 	if (lpMem == nullptr) {
-		void *alloc = heapAllocFromRecord(record.get(), dwFlags, dwBytes);
+		void *alloc = heapAllocFromRecord(record, dwFlags, dwBytes);
 		VERBOSE_LOG("-> %p (alloc)\n", alloc);
 		return alloc;
 	}
@@ -194,9 +222,9 @@ LPVOID WINAPI HeapReAlloc(HANDLE hHeap, DWORD dwFlags, LPVOID lpMem, SIZE_T dwBy
 		return lpMem;
 	}
 
-	void *ret = record->heap ? record->heap->realloc(lpMem, requestSize, zeroMemory)
+	void *ret = record->heap ? record->heap->reallocOnOwnerThread(lpMem, requestSize, zeroMemory)
 							 : wibo::heap::guestRealloc(lpMem, requestSize, zeroMemory);
-	if (isExecutableHeap(record.get())) {
+	if (isExecutableHeap(record)) {
 		tryMarkExecutable(ret);
 	}
 	VERBOSE_LOG("-> %p\n", ret);
@@ -207,8 +235,8 @@ SIZE_T WINAPI HeapSize(HANDLE hHeap, DWORD dwFlags, LPCVOID lpMem) {
 	HOST_CONTEXT_GUARD();
 	VERBOSE_LOG("HeapSize(%p, 0x%x, %p)\n", hHeap, dwFlags, lpMem);
 	(void)dwFlags;
-	auto record = wibo::handles().getAs<HeapObject>(hHeap);
-	if (!record || !record->canAccess()) {
+	HeapObject *record = accessibleHeap(hHeap);
+	if (!record) {
 		VERBOSE_LOG("-> ERROR_INVALID_HANDLE\n");
 		setLastError(ERROR_INVALID_HANDLE);
 		return static_cast<SIZE_T>(-1);
@@ -228,8 +256,8 @@ BOOL WINAPI HeapFree(HANDLE hHeap, DWORD dwFlags, LPVOID lpMem) {
 	if (lpMem == nullptr) {
 		return TRUE;
 	}
-	auto record = wibo::handles().getAs<HeapObject>(hHeap);
-	if (!record || !record->canAccess()) {
+	HeapObject *record = accessibleHeap(hHeap);
+	if (!record) {
 		VERBOSE_LOG("-> ERROR_INVALID_HANDLE\n");
 		setLastError(ERROR_INVALID_HANDLE);
 		return FALSE;

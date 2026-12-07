@@ -358,6 +358,10 @@ constexpr DWORD MEM_COALESCE_PLACEHOLDERS = 0x00000001;
 constexpr DWORD MEM_PRESERVE_PLACEHOLDER = 0x00000002;
 constexpr DWORD MEM_IMAGE = 0x01000000;
 
+// Section attributes (CreateFileMapping flProtect)
+constexpr DWORD SEC_COMMIT = 0x08000000;
+constexpr DWORD SEC_RESERVE = 0x04000000;
+
 // File mapping access flags
 constexpr DWORD FILE_MAP_COPY = 0x00000001;
 constexpr DWORD FILE_MAP_WRITE = 0x00000002;

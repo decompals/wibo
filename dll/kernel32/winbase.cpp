@@ -241,7 +241,7 @@ ATOM addAtomByString(const std::string &value) {
 
 bool tryGetCurrentDirectoryPath(std::string &outPath) {
 	std::error_code ec;
-	std::filesystem::path cwd = std::filesystem::current_path(ec);
+	std::filesystem::path cwd = files::currentDirectory(ec);
 	if (ec) {
 		kernel32::setLastError(wibo::winErrorFromErrno(ec.value()));
 		return false;
@@ -1161,11 +1161,13 @@ int WINAPI SetCurrentDirectoryA(LPCSTR lpPathName) {
 	}
 	auto hostPath = files::pathFromWindows(lpPathName);
 	std::error_code ec;
+	std::filesystem::path logical = hostPath.is_absolute() ? hostPath : files::currentDirectory(ec) / hostPath;
 	std::filesystem::current_path(hostPath, ec);
 	if (ec) {
 		setLastError(wibo::winErrorFromErrno(ec.value()));
 		return 0;
 	}
+	files::noteCurrentDirectory(logical);
 	return 1;
 }
 

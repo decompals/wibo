@@ -14,6 +14,7 @@
 #include <optional>
 #include <string>
 #include <strings.h>
+#include <sys/stat.h>
 #include <system_error>
 #include <unistd.h>
 #include <utility>
@@ -415,6 +416,42 @@ std::optional<std::filesystem::path> findCaseInsensitiveFile(const std::filesyst
 		return canonicalPath(direct);
 	}
 	return std::nullopt;
+}
+
+// The working directory as the shell names it: $PWD when it is absolute and is the same directory as the physical one,
+// so a directory reached through a symlink (/var on macOS, say) keeps the name it was given, as it does under Wine;
+// otherwise the physical path. Tools record it (in debug information, for one), so the two must agree.
+std::filesystem::path currentDirectory(std::error_code &ec) {
+	std::filesystem::path physical = std::filesystem::current_path(ec);
+	if (ec) {
+		return {};
+	}
+	const char *pwd = getenv("PWD");
+	struct stat logicalStat{};
+	struct stat physicalStat{};
+	if (pwd && pwd[0] == '/' && stat(pwd, &logicalStat) == 0 && stat(".", &physicalStat) == 0 &&
+		logicalStat.st_dev == physicalStat.st_dev && logicalStat.st_ino == physicalStat.st_ino) {
+		std::string logical = std::filesystem::path(pwd).lexically_normal().string();
+		while (logical.size() > 1 && logical.back() == '/') {
+			logical.pop_back();
+		}
+		return logical;
+	}
+	return physical;
+}
+
+// After a change of directory, keep $PWD naming it, so currentDirectory keeps the logical name.
+void noteCurrentDirectory(const std::filesystem::path &path) {
+	std::error_code ec;
+	std::filesystem::path absolute = path.is_absolute() ? path : currentDirectory(ec) / path;
+	if (ec) {
+		return;
+	}
+	std::string logical = absolute.lexically_normal().string();
+	while (logical.size() > 1 && logical.back() == '/') {
+		logical.pop_back();
+	}
+	setenv("PWD", logical.c_str(), 1);
 }
 
 std::filesystem::path canonicalPath(const std::filesystem::path &path) {

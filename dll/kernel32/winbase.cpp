@@ -23,6 +23,7 @@
 #include <mimalloc.h>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <sys/mman.h>
 #include <sys/statvfs.h>
 #if defined(__APPLE__)
@@ -589,6 +590,130 @@ UINT WINAPI SetHandleCount(UINT uNumber) {
 	DEBUG_LOG("SetHandleCount(%u)\n", uNumber);
 	(void)uNumber;
 	return 0x3FFE;
+}
+
+namespace {
+
+std::string trimProfileText(std::string_view text) {
+	size_t begin = text.find_first_not_of(" \t");
+	if (begin == std::string_view::npos) {
+		return {};
+	}
+	size_t end = text.find_last_not_of(" \t\r");
+	return std::string(text.substr(begin, end - begin + 1));
+}
+
+bool equalsIgnoreCase(std::string_view a, std::string_view b) {
+	return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) {
+			   return std::tolower(static_cast<unsigned char>(x)) == std::tolower(static_cast<unsigned char>(y));
+		   });
+}
+
+// Copies NUL-separated names, ending in a double NUL; on truncation returns nSize - 2 like Windows.
+DWORD copyProfileList(const std::vector<std::string> &names, LPSTR out, DWORD nSize) {
+	if (nSize < 2) {
+		if (nSize == 1) {
+			out[0] = '\0';
+		}
+		return 0;
+	}
+	DWORD pos = 0;
+	for (const auto &name : names) {
+		if (pos + name.size() + 1 > nSize - 1) {
+			size_t room = nSize - 2 - pos;
+			std::memcpy(out + pos, name.data(), room);
+			out[nSize - 2] = '\0';
+			out[nSize - 1] = '\0';
+			return nSize - 2;
+		}
+		std::memcpy(out + pos, name.c_str(), name.size() + 1);
+		pos += static_cast<DWORD>(name.size() + 1);
+	}
+	out[pos] = '\0';
+	return pos;
+}
+
+} // namespace
+
+DWORD WINAPI GetPrivateProfileStringA(LPCSTR lpAppName, LPCSTR lpKeyName, LPCSTR lpDefault, LPSTR lpReturnedString,
+									  DWORD nSize, LPCSTR lpFileName) {
+	HOST_CONTEXT_GUARD();
+	DEBUG_LOG("GetPrivateProfileStringA(%s, %s, %s, %p, %u, %s)\n", lpAppName ? lpAppName : "(null)",
+			  lpKeyName ? lpKeyName : "(null)", lpDefault ? lpDefault : "(null)", lpReturnedString, nSize,
+			  lpFileName ? lpFileName : "(null)");
+	if (!lpReturnedString || nSize == 0) {
+		return 0;
+	}
+	std::string name = lpFileName ? lpFileName : "win.ini";
+	if (name.find_first_of("\\/") == std::string::npos) {
+		name = "C:\\Windows\\" + name; // a bare file name lives in the Windows directory
+	}
+	std::vector<std::string> lines;
+	if (FILE *file = std::fopen(files::pathFromWindows(name.c_str()).c_str(), "rb")) {
+		std::string line;
+		int c;
+		while ((c = std::fgetc(file)) != EOF) {
+			if (c == '\n') {
+				lines.push_back(std::move(line));
+				line.clear();
+			} else {
+				line.push_back(static_cast<char>(c));
+			}
+		}
+		lines.push_back(std::move(line));
+		std::fclose(file);
+	}
+
+	std::vector<std::string> names;
+	bool inSection = false;
+	for (const auto &raw : lines) {
+		std::string line = trimProfileText(raw);
+		if (line.empty() || line[0] == ';') {
+			continue;
+		}
+		if (line[0] == '[') {
+			size_t close = line.find(']');
+			std::string section =
+				trimProfileText(line.substr(1, close == std::string::npos ? std::string::npos : close - 1));
+			if (!lpAppName) {
+				names.push_back(section);
+			}
+			inSection = lpAppName && equalsIgnoreCase(section, lpAppName);
+			continue;
+		}
+		if (!inSection) {
+			continue;
+		}
+		size_t eq = line.find('=');
+		std::string key = trimProfileText(line.substr(0, eq));
+		if (!lpKeyName) {
+			names.push_back(key);
+			continue;
+		}
+		if (eq == std::string::npos || !equalsIgnoreCase(key, lpKeyName)) {
+			continue;
+		}
+		std::string value = trimProfileText(line.substr(eq + 1));
+		if (value.size() >= 2 && (value.front() == '"' || value.front() == '\'') && value.back() == value.front()) {
+			value = value.substr(1, value.size() - 2);
+		}
+		names.push_back(value);
+		break;
+	}
+	if (!lpAppName || !lpKeyName) {
+		return copyProfileList(names, lpReturnedString, nSize);
+	}
+	std::string result = lpDefault ? lpDefault : "";
+	while (!result.empty() && result.back() == ' ') {
+		result.pop_back(); // Windows drops trailing blanks from the default
+	}
+	if (!names.empty()) {
+		result = names.front();
+	}
+	DWORD copied = std::min<DWORD>(static_cast<DWORD>(result.size()), nSize - 1);
+	std::memcpy(lpReturnedString, result.data(), copied);
+	lpReturnedString[copied] = '\0';
+	return copied;
 }
 
 DWORD WINAPI FormatMessageA(DWORD dwFlags, LPCVOID lpSource, DWORD dwMessageId, DWORD dwLanguageId, LPSTR lpBuffer,

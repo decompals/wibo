@@ -587,8 +587,7 @@ UINT WINAPI GetAtomNameW(ATOM nAtom, LPWSTR lpBuffer, int nSize) {
 UINT WINAPI SetHandleCount(UINT uNumber) {
 	HOST_CONTEXT_GUARD();
 	DEBUG_LOG("SetHandleCount(%u)\n", uNumber);
-	(void)uNumber;
-	return 0x3FFE;
+	return uNumber; // Win32 ignores the request and echoes it; Borland's RTL sizes its fd table from this
 }
 
 DWORD WINAPI FormatMessageA(DWORD dwFlags, LPCVOID lpSource, DWORD dwMessageId, DWORD dwLanguageId, LPSTR lpBuffer,

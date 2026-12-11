@@ -588,8 +588,7 @@ UINT WINAPI GetAtomNameW(ATOM nAtom, LPWSTR lpBuffer, int nSize) {
 UINT WINAPI SetHandleCount(UINT uNumber) {
 	HOST_CONTEXT_GUARD();
 	DEBUG_LOG("SetHandleCount(%u)\n", uNumber);
-	(void)uNumber;
-	return 0x3FFE;
+	return uNumber;
 }
 
 namespace {

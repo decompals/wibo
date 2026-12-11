@@ -594,7 +594,7 @@ UINT WINAPI SetHandleCount(UINT uNumber) {
 namespace {
 
 std::string trimProfileText(std::string_view text) {
-	size_t begin = text.find_first_not_of(" \t");
+	size_t begin = text.find_first_not_of(" \t\r");
 	if (begin == std::string_view::npos) {
 		return {};
 	}

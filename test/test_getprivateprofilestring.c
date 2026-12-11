@@ -15,7 +15,7 @@ static void write_ini(const char *text) {
 
 int main(void) {
 	char buf[64];
-	write_ini("; comment\r\n[Paths]\r\nInclude = C:\\BC5\\INCLUDE  \r\nquoted=\"a b\"\r\n\r\n[Other]\r\nx=1\r\n");
+	write_ini("; comment\r\n[Paths]\r\nInclude = C:\\BC5\\INCLUDE  \r\nquoted=\"a b\"\r\n \t\r\n[Other]\r\nx=1\r\n");
 
 	DWORD n = GetPrivateProfileStringA("paths", "INCLUDE", "dflt", buf, sizeof(buf), kIni);
 	TEST_CHECK_EQ(14u, n);

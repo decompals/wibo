@@ -37,6 +37,7 @@ constexpr uintptr_t kVirtualHeader = 0x20;
 constexpr uintptr_t kDecommitBlock = 0x1000;
 constexpr uintptr_t kDecommitTotal = 0x10000;
 constexpr uintptr_t kDefaultReserve = 0x100000;
+constexpr uintptr_t kDedicatedLists = 128; // FreeLists[1..127] by size in 8-byte units; FreeLists[0] the rest
 
 inline uintptr_t pageUp(uintptr_t v) { return (v + kPage - 1) & ~(kPage - 1); }
 inline uintptr_t pageDown(uintptr_t v) { return v & ~(kPage - 1); }
@@ -118,8 +119,25 @@ bool NtHeap::newSegment(uintptr_t reserve, uintptr_t firstBlockOffset) {
 	return true;
 }
 
+void NtHeap::addFree(uintptr_t addr, uintptr_t size) {
+	uint64_t seq = ++mSeq;
+	mFree[addr] = FreeBlock{size, seq};
+	mTotalFree += size;
+	if (size / kEntry < kDedicatedLists) {
+		mDedicated[size / kEntry].emplace(seq, addr);
+	} else {
+		mLarge.emplace(size, ~seq, addr);
+	}
+}
+
 void NtHeap::removeFree(std::map<uintptr_t, FreeBlock>::iterator it) {
-	mTotalFree -= it->second.size;
+	const FreeBlock &b = it->second;
+	if (b.size / kEntry < kDedicatedLists) {
+		mDedicated[b.size / kEntry].erase({b.seq, it->first});
+	} else {
+		mLarge.erase({b.size, ~b.seq, it->first});
+	}
+	mTotalFree -= b.size;
 	mFree.erase(it);
 }
 
@@ -178,8 +196,7 @@ void NtHeap::insertFree(uintptr_t addr, uintptr_t size, bool coalesce, bool mayD
 			return;
 		}
 	}
-	mFree[addr] = FreeBlock{size, ++mSeq};
-	mTotalFree += size;
+	addFree(addr, size);
 }
 
 bool NtHeap::extend(uintptr_t bytes) {
@@ -205,33 +222,13 @@ bool NtHeap::extend(uintptr_t bytes) {
 }
 
 std::map<uintptr_t, NtHeap::FreeBlock>::iterator NtHeap::pick(uintptr_t bytes) {
-	auto best = mFree.end();
-	uintptr_t units = bytes / kEntry;
-	if (units < 128) {
-		for (auto it = mFree.begin(); it != mFree.end(); ++it) {
-			uintptr_t u = it->second.size / kEntry;
-			if (u < units || u >= 128) {
-				continue;
-			}
-			if (best == mFree.end() || u < best->second.size / kEntry ||
-				(u == best->second.size / kEntry && it->second.seq < best->second.seq)) {
-				best = it;
-			}
-		}
-		if (best != mFree.end()) {
-			return best;
+	for (uintptr_t units = bytes / kEntry; units < kDedicatedLists; ++units) {
+		if (!mDedicated[units].empty()) {
+			return mFree.find(mDedicated[units].begin()->second);
 		}
 	}
-	for (auto it = mFree.begin(); it != mFree.end(); ++it) {
-		if (it->second.size / kEntry < 128 || it->second.size < bytes) {
-			continue;
-		}
-		if (best == mFree.end() || it->second.size < best->second.size ||
-			(it->second.size == best->second.size && it->second.seq > best->second.seq)) {
-			best = it;
-		}
-	}
-	return best;
+	auto it = mLarge.lower_bound({bytes, 0, 0});
+	return it == mLarge.end() ? mFree.end() : mFree.find(std::get<2>(*it));
 }
 
 uintptr_t NtHeap::blockSize(SIZE_T request) const {

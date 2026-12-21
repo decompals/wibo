@@ -12,11 +12,15 @@
 
 #include "types.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <map>
 #include <mutex>
+#include <set>
+#include <tuple>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace wibo {
@@ -54,6 +58,7 @@ class NtHeap {
 	bool newSegment(uintptr_t reserve, uintptr_t firstBlockOffset);
 	bool extend(uintptr_t bytes);
 	void insertFree(uintptr_t addr, uintptr_t size, bool coalesce, bool mayDecommit);
+	void addFree(uintptr_t addr, uintptr_t size);
 	void removeFree(std::map<uintptr_t, FreeBlock>::iterator it);
 	int segmentOf(uintptr_t addr) const;
 	std::map<uintptr_t, FreeBlock>::iterator pick(uintptr_t bytes);
@@ -63,7 +68,12 @@ class NtHeap {
 	bool mGrowable;
 	uintptr_t mSegmentReserve;
 	std::vector<Segment> mSegments;
-	std::map<uintptr_t, FreeBlock> mFree;			// block address -> free block
+	std::map<uintptr_t, FreeBlock> mFree; // block address -> free block
+	// The free lists pick() searches, kept beside mFree so a lookup does not visit every free block.
+	// FreeLists[1..127]: blocks of that many 8-byte units, oldest first, as (seq, address).
+	std::array<std::set<std::pair<uint64_t, uintptr_t>>, 128> mDedicated;
+	// FreeLists[0]: larger blocks by size, the newest of equal size first, as (size, ~seq, address).
+	std::set<std::tuple<uintptr_t, uint64_t, uintptr_t>> mLarge;
 	std::unordered_map<uintptr_t, UsedBlock> mUsed; // user pointer -> block
 	uintptr_t mTotalFree = 0;
 	uint64_t mSeq = 0;

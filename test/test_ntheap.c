@@ -9,6 +9,7 @@
 // allocator modelled by WIBO_HEAP_MODEL=nt and run only when that variable is set.
 
 #define NUM_BLOCKS 64
+#define NUM_CHUNKS 16
 
 static int ntModelActive(void) {
 	char value[8];
@@ -194,12 +195,40 @@ static void test_nt_layout(void) {
 	TEST_CHECK(HeapDestroy(fixed));
 }
 
+// Blocks freed together coalesce and come back front to back, whatever order they were freed in. Visual C++ 6.0's
+// c2.dll frees its 4 KiB pool chunks (from msvcrt's HeapCreate(0, 0, 0) heap) after each source file of a
+// multi-file compile, and the code it emits for the next file depends on the chunks' order.
+static void test_nt_reuse_order(void) {
+	HANDLE heap = HeapCreate(0, 0, 0);
+	TEST_CHECK(heap != NULL);
+
+	static const int freeOrder[NUM_CHUNKS] = {3, 9, 0, 14, 7, 1, 12, 5, 10, 2, 15, 8, 4, 11, 6, 13};
+	uint8_t *chunks[NUM_CHUNKS];
+	for (int k = 0; k < NUM_CHUNKS; k++) {
+		chunks[k] = (uint8_t *)HeapAlloc(heap, 0, 4096);
+		TEST_CHECK(chunks[k] != NULL);
+		if (k > 0) {
+			TEST_CHECK(chunks[k] == chunks[k - 1] + 4104);
+		}
+	}
+	for (int k = 0; k < NUM_CHUNKS; k++) {
+		TEST_CHECK(HeapFree(heap, 0, chunks[freeOrder[k]]));
+	}
+	for (int k = 0; k < NUM_CHUNKS; k++) {
+		uint8_t *p = (uint8_t *)HeapAlloc(heap, 0, 4096);
+		TEST_CHECK_MSG(p == chunks[k], "chunk %d at %p, was %p", k, (void *)p, (void *)chunks[k]);
+	}
+
+	TEST_CHECK(HeapDestroy(heap));
+}
+
 int main(void) {
 	g_ntModel = ntModelActive();
 	test_conformance(0);
 	test_conformance(HEAP_NO_SERIALIZE);
 	if (g_ntModel) {
 		test_nt_layout();
+		test_nt_reuse_order();
 	}
 	return EXIT_SUCCESS;
 }

@@ -1590,6 +1590,23 @@ DWORD WINAPI GetFileSize(HANDLE hFile, LPDWORD lpFileSizeHigh) {
 	return static_cast<DWORD>(uSize & 0xFFFFFFFFu);
 }
 
+BOOL WINAPI GetFileSizeEx(HANDLE hFile, PLARGE_INTEGER lpFileSize) {
+	HOST_CONTEXT_GUARD();
+	DEBUG_LOG("GetFileSizeEx(%p, %p)\n", hFile, lpFileSize);
+	auto file = wibo::handles().getAs<FileObject>(hFile);
+	if (!file || !file->valid()) {
+		setLastError(ERROR_INVALID_HANDLE);
+		return FALSE;
+	}
+	struct stat st{};
+	if (fstat(file->fd, &st) != 0) {
+		setLastErrorFromErrno();
+		return FALSE;
+	}
+	lpFileSize->QuadPart = st.st_size;
+	return TRUE;
+}
+
 BOOL WINAPI GetFileTime(HANDLE hFile, LPFILETIME lpCreationTime, LPFILETIME lpLastAccessTime,
 						LPFILETIME lpLastWriteTime) {
 	HOST_CONTEXT_GUARD();

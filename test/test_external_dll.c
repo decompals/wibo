@@ -12,7 +12,7 @@ int main(void) {
     HMODULE initial_main = GetModuleHandleW(NULL);
     TEST_CHECK(initial_main != NULL);
 
-    HMODULE mod = LoadLibraryA("external_exports.dll");
+    HMODULE mod = LoadLibraryA("EXTERNAL_EXPORTS");
     TEST_CHECK_MSG(mod != NULL, "LoadLibraryA failed: %lu", (unsigned long)GetLastError());
 
     FARPROC raw_add_numbers = GetProcAddress(mod, "add_numbers@8");

@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <optional>
+#include <span>
 #include <string>
 
 using kernel32::FileObject;
@@ -29,6 +30,8 @@ HANDLE getStdHandle(DWORD nStdHandle);
 BOOL setStdHandle(DWORD nStdHandle, HANDLE hHandle);
 std::optional<std::filesystem::path> findCaseInsensitiveFile(const std::filesystem::path &directory,
 															 const std::string &filename);
+std::optional<std::filesystem::path> findFirstCaseInsensitiveFile(const std::filesystem::path &directory,
+																  std::span<const std::string> filenames);
 std::filesystem::path canonicalPath(const std::filesystem::path &path);
 std::string hostPathListToWindows(const std::string &value);
 std::string windowsPathListToHost(const std::string &value);

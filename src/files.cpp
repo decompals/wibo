@@ -76,9 +76,9 @@ static std::string toHostPathEntry(const std::string &entry) {
 	return normalized;
 }
 
-static HANDLE stdinHandle;
-static HANDLE stdoutHandle;
-static HANDLE stderrHandle;
+static RTL_USER_PROCESS_PARAMETERS *processParameters() {
+	return fromGuestPtr<RTL_USER_PROCESS_PARAMETERS>(wibo::processPeb->ProcessParameters);
+}
 
 // Strip the Windows trailing-dot "no extension" convention from each path
 // component. Windows treats "foo." and "foo" as the same filename — the
@@ -346,11 +346,11 @@ IOResult write(FileObject *file, const void *buffer, size_t bytesToWrite, const 
 HANDLE getStdHandle(DWORD nStdHandle) {
 	switch (nStdHandle) {
 	case STD_INPUT_HANDLE:
-		return stdinHandle;
+		return processParameters()->StandardInput;
 	case STD_OUTPUT_HANDLE:
-		return stdoutHandle;
+		return processParameters()->StandardOutput;
 	case STD_ERROR_HANDLE:
-		return stderrHandle;
+		return processParameters()->StandardError;
 	default:
 		return INVALID_HANDLE_VALUE;
 	}
@@ -359,13 +359,13 @@ HANDLE getStdHandle(DWORD nStdHandle) {
 BOOL setStdHandle(DWORD nStdHandle, HANDLE hHandle) {
 	switch (nStdHandle) {
 	case STD_INPUT_HANDLE:
-		stdinHandle = hHandle;
+		processParameters()->StandardInput = hHandle;
 		break;
 	case STD_OUTPUT_HANDLE:
-		stdoutHandle = hHandle;
+		processParameters()->StandardOutput = hHandle;
 		break;
 	case STD_ERROR_HANDLE:
-		stderrHandle = hHandle;
+		processParameters()->StandardError = hHandle;
 		break;
 	default:
 		return 0; // fail
@@ -378,15 +378,15 @@ void init() {
 	auto &handles = wibo::handles();
 	auto stdinObject = make_pin<FileObject>(STDIN_FILENO);
 	stdinObject->closeOnDestroy = false;
-	stdinHandle = handles.alloc(std::move(stdinObject), FILE_GENERIC_READ, 0);
+	processParameters()->StandardInput = handles.alloc(std::move(stdinObject), FILE_GENERIC_READ, 0);
 	auto stdoutObject = make_pin<FileObject>(STDOUT_FILENO);
 	stdoutObject->closeOnDestroy = false;
 	stdoutObject->appendOnly = true;
-	stdoutHandle = handles.alloc(std::move(stdoutObject), FILE_GENERIC_WRITE, 0);
+	processParameters()->StandardOutput = handles.alloc(std::move(stdoutObject), FILE_GENERIC_WRITE, 0);
 	auto stderrObject = make_pin<FileObject>(STDERR_FILENO);
 	stderrObject->closeOnDestroy = false;
 	stderrObject->appendOnly = true;
-	stderrHandle = handles.alloc(std::move(stderrObject), FILE_GENERIC_WRITE, 0);
+	processParameters()->StandardError = handles.alloc(std::move(stderrObject), FILE_GENERIC_WRITE, 0);
 }
 
 std::optional<std::filesystem::path> findCaseInsensitiveFile(const std::filesystem::path &directory,

@@ -324,8 +324,6 @@ int main(int argc, char **argv) {
 		return 1;
 	}
 
-	files::init();
-
 	// Create PEB
 	PEB *peb = reinterpret_cast<PEB *>(wibo::heap::guestMalloc(sizeof(PEB), true));
 	peb->ProcessParameters = toGuestPtr(wibo::heap::guestMalloc(sizeof(RTL_USER_PROCESS_PARAMETERS), true));
@@ -336,6 +334,7 @@ int main(int argc, char **argv) {
 	tib->Tib.Self = toGuestPtr(tib);
 	tib->Peb = toGuestPtr(peb);
 	wibo::processPeb = peb;
+	files::init(); // stores the standard handles in the PEB
 	wibo::initializeTibStackInfo(tib);
 	if (!wibo::installTibForCurrentThread(tib)) {
 		perror("Failed to setup x86 segments and TEB");

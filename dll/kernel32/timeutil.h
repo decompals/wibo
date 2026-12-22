@@ -5,6 +5,13 @@
 #include <cstdint>
 #include <ctime>
 #include <limits>
+#include <optional>
+
+namespace wibo {
+bool initWallClock();
+time_t wallClockSeconds();
+std::optional<uint64_t> fixedWallClockTicks();
+} // namespace wibo
 
 inline constexpr int64_t HUNDRED_NS_PER_SECOND = 10000000LL;
 inline constexpr int64_t HUNDRED_NS_PER_MILLISECOND = 10000LL;

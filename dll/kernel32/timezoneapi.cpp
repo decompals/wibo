@@ -240,7 +240,7 @@ DWORD WINAPI GetTimeZoneInformation(LPTIME_ZONE_INFORMATION lpTimeZoneInformatio
 			dest[i + 1] = 0;
 		}
 	};
-	time_t now = time(nullptr);
+	time_t now = wibo::wallClockSeconds();
 	struct tm localTm{};
 #if defined(_GNU_SOURCE) || defined(__APPLE__)
 	localtime_r(&now, &localTm);

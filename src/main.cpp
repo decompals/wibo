@@ -3,6 +3,7 @@
 #include "entry_trampolines.h"
 #include "files.h"
 #include "heap.h"
+#include "kernel32/timeutil.h"
 #include "modules.h"
 #include "processes.h"
 #include "setup.h"
@@ -318,7 +319,10 @@ int main(int argc, char **argv) {
 		wibo::debugIndent = std::stoul(debugIndentEnv);
 	}
 
-	files::init();
+	if (!wibo::initWallClock()) {
+		fprintf(stderr, "Error: SOURCE_DATE_EPOCH must be nonnegative decimal seconds in the supported range.\n");
+		return 1;
+	}
 
 	// Create PEB
 	PEB *peb = reinterpret_cast<PEB *>(wibo::heap::guestMalloc(sizeof(PEB), true));
@@ -330,6 +334,8 @@ int main(int argc, char **argv) {
 	tib->Tib.Self = toGuestPtr(tib);
 	tib->Peb = toGuestPtr(peb);
 	wibo::processPeb = peb;
+
+	files::init();
 	wibo::initializeTibStackInfo(tib);
 	if (!wibo::installTibForCurrentThread(tib)) {
 		perror("Failed to setup x86 segments and TEB");

@@ -415,6 +415,25 @@ bool operator<(const timespec &a, const timespec &b) {
 	return a.tv_sec < b.tv_sec || (a.tv_sec == b.tv_sec && a.tv_nsec < b.tv_nsec);
 }
 
+timespec modificationTime(const struct stat &st) {
+#ifdef __APPLE__
+	return st.st_mtimespec;
+#else
+	return st.st_mtim;
+#endif
+}
+
+// Current time, no finer than the file system's timestamps.
+timespec coarseNow() {
+	timespec now{};
+#ifdef __APPLE__
+	now.tv_sec = time(nullptr); // HFS+ stores whole seconds
+#else
+	clock_gettime(CLOCK_REALTIME_COARSE, &now);
+#endif
+	return now;
+}
+
 } // namespace
 
 // Directory listings are cached by inode and reused while the directory's mtime is unchanged. A listing is
@@ -434,6 +453,7 @@ std::optional<std::filesystem::path> findFirstCaseInsensitiveFile(const std::fil
 		return std::nullopt;
 	}
 
+	const timespec mtime = modificationTime(st);
 	std::optional<std::string> found;
 	bool listed = true;
 	{
@@ -441,11 +461,10 @@ std::optional<std::filesystem::path> findFirstCaseInsensitiveFile(const std::fil
 		auto key = std::make_pair(st.st_dev, st.st_ino);
 		auto it = dirCache.find(key);
 		DirListing fresh;
-		const DirListing *listing = it != dirCache.end() && it->second.mtime == st.st_mtim ? &it->second : nullptr;
+		const DirListing *listing = it != dirCache.end() && it->second.mtime == mtime ? &it->second : nullptr;
 		if (!listing) {
-			timespec now{};
-			clock_gettime(CLOCK_REALTIME_COARSE, &now);
-			fresh.mtime = st.st_mtim;
+			const timespec now = coarseNow();
+			fresh.mtime = mtime;
 			DIR *dir = fdopendir(fd);
 			listed = dir != nullptr;
 			if (dir) {
@@ -459,7 +478,7 @@ std::optional<std::filesystem::path> findFirstCaseInsensitiveFile(const std::fil
 				listed = errno == 0;
 				closedir(dir);
 			}
-			if (listed && st.st_mtim < now) {
+			if (listed && mtime < now) {
 				listing = &dirCache.insert_or_assign(key, std::move(fresh)).first->second;
 			} else {
 				dirCache.erase(key);

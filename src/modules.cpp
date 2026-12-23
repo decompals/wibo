@@ -494,17 +494,6 @@ void runModuleTlsCallbacks(wibo::ModuleInfo &module, DWORD reason) {
 	}
 }
 
-std::optional<std::filesystem::path> combineAndFind(const std::filesystem::path &directory,
-													const std::string &filename) {
-	if (filename.empty()) {
-		return std::nullopt;
-	}
-	if (directory.empty()) {
-		return std::nullopt;
-	}
-	return files::findCaseInsensitiveFile(directory, filename);
-}
-
 std::vector<std::filesystem::path> collectSearchDirectories(ModuleRegistry &reg, bool alteredSearchPath) {
 	std::vector<std::filesystem::path> dirs;
 	std::unordered_set<std::string> seen;
@@ -598,11 +587,8 @@ std::optional<std::filesystem::path> resolveModuleOnDisk(ModuleRegistry &reg, co
 
 	auto dirs = collectSearchDirectories(reg, alteredSearchPath);
 	for (const auto &dir : dirs) {
-		for (const auto &candidate : names) {
-			auto resolved = combineAndFind(dir, candidate);
-			if (resolved) {
-				return files::canonicalPath(*resolved);
-			}
+		if (auto resolved = files::findFirstCaseInsensitiveFile(dir, names)) {
+			return resolved;
 		}
 	}
 

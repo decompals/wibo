@@ -490,6 +490,7 @@ if (WIBO_ENABLE_FIXTURE_TESTS)
 
         # Define fixture tests
         wibo_add_fixture_bin(NAME test_external_dll SOURCES test/test_external_dll.c)
+        wibo_add_fixture_bin(NAME test_dll_dir_cache SOURCES test/test_dll_dir_cache.c)
         wibo_add_fixture_bin(NAME test_dll_attach_failure SOURCES test/test_dll_attach_failure.c)
         wibo_add_fixture_bin(NAME test_thread_notifications SOURCES test/test_thread_notifications.c)
         wibo_add_fixture_bin(NAME test_bcrypt SOURCES test/test_bcrypt.c COMPILE_OPTIONS -lbcrypt)

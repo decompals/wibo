@@ -10,12 +10,18 @@
 #include <csignal>
 #include <cstddef>
 #include <cstdio>
+#include <ctime>
+#include <dirent.h>
+#include <fcntl.h>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <strings.h>
+#include <sys/stat.h>
 #include <system_error>
 #include <unistd.h>
+#include <unordered_map>
 #include <utility>
 
 kernel32::FsObject::~FsObject() {
@@ -391,28 +397,114 @@ void init() {
 
 std::optional<std::filesystem::path> findCaseInsensitiveFile(const std::filesystem::path &directory,
 															 const std::string &filename) {
+	return findFirstCaseInsensitiveFile(directory, std::span(&filename, 1));
+}
+
+namespace {
+
+struct DirListing {
+	timespec mtime;
+	std::unordered_map<std::string, std::string> names; // lowercase -> first entry with that spelling
+};
+
+std::mutex dirCacheMutex;
+std::map<std::pair<dev_t, ino_t>, DirListing> dirCache;
+
+bool operator==(const timespec &a, const timespec &b) { return a.tv_sec == b.tv_sec && a.tv_nsec == b.tv_nsec; }
+bool operator<(const timespec &a, const timespec &b) {
+	return a.tv_sec < b.tv_sec || (a.tv_sec == b.tv_sec && a.tv_nsec < b.tv_nsec);
+}
+
+timespec modificationTime(const struct stat &st) {
+#ifdef __APPLE__
+	return st.st_mtimespec;
+#else
+	return st.st_mtim;
+#endif
+}
+
+// Current time, no finer than the file system's timestamps.
+timespec coarseNow() {
+	timespec now{};
+#ifdef __APPLE__
+	now.tv_sec = time(nullptr); // HFS+ stores whole seconds
+#else
+	clock_gettime(CLOCK_REALTIME_COARSE, &now);
+#endif
+	return now;
+}
+
+} // namespace
+
+// Directory listings are cached by inode and reused while the directory's mtime is unchanged. A listing is
+// cached only if its mtime predates the scan, so a change in the same timestamp tick forces a rescan.
+std::optional<std::filesystem::path> findFirstCaseInsensitiveFile(const std::filesystem::path &directory,
+																  std::span<const std::string> filenames) {
+	if (directory.empty() || filenames.empty()) {
+		return std::nullopt;
+	}
+	int fd = open(directory.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (fd < 0) {
+		return std::nullopt;
+	}
+	struct stat st{};
+	if (fstat(fd, &st) != 0) {
+		close(fd);
+		return std::nullopt;
+	}
+
+	const timespec mtime = modificationTime(st);
+	std::optional<std::string> found;
+	bool listed = true;
+	{
+		std::lock_guard lock(dirCacheMutex);
+		auto key = std::make_pair(st.st_dev, st.st_ino);
+		auto it = dirCache.find(key);
+		DirListing fresh;
+		const DirListing *listing = it != dirCache.end() && it->second.mtime == mtime ? &it->second : nullptr;
+		if (!listing) {
+			const timespec now = coarseNow();
+			fresh.mtime = mtime;
+			DIR *dir = fdopendir(fd);
+			listed = dir != nullptr;
+			if (dir) {
+				fd = -1;
+				errno = 0;
+				while (dirent *entry = readdir(dir)) {
+					std::string lower = entry->d_name;
+					toLowerInPlace(lower);
+					fresh.names.try_emplace(std::move(lower), entry->d_name);
+				}
+				listed = errno == 0;
+				closedir(dir);
+			}
+			if (listed && mtime < now) {
+				listing = &dirCache.insert_or_assign(key, std::move(fresh)).first->second;
+			} else {
+				dirCache.erase(key);
+				listing = listed ? &fresh : nullptr;
+			}
+		}
+		for (size_t i = 0; listing && i < filenames.size() && !found; ++i) {
+			std::string lower = filenames[i];
+			toLowerInPlace(lower);
+			if (auto m = listing->names.find(lower); m != listing->names.end()) {
+				found = m->second;
+			}
+		}
+	}
+	if (fd >= 0) {
+		close(fd);
+	}
+	if (found) {
+		return canonicalPath(directory / *found);
+	}
+	// A complete listing is authoritative for plain names; fall back to the host for anything else.
 	std::error_code ec;
-	if (directory.empty()) {
-		return std::nullopt;
-	}
-	if (!std::filesystem::exists(directory, ec) || !std::filesystem::is_directory(directory, ec)) {
-		return std::nullopt;
-	}
-	std::string needle = filename;
-	toLowerInPlace(needle);
-	for (const auto &entry : std::filesystem::directory_iterator(directory, ec)) {
-		if (ec) {
-			break;
+	for (const auto &name : filenames) {
+		if ((!listed || name.find('/') != std::string::npos) && std::filesystem::exists(directory / name, ec)) {
+			return canonicalPath(directory / name);
 		}
-		std::string candidate = entry.path().filename().string();
-		toLowerInPlace(candidate);
-		if (candidate == needle) {
-			return canonicalPath(entry.path());
-		}
-	}
-	auto direct = directory / filename;
-	if (std::filesystem::exists(direct, ec)) {
-		return canonicalPath(direct);
 	}
 	return std::nullopt;
 }

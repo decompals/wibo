@@ -22,6 +22,11 @@ constexpr DWORD LCID_SUPPORTED = 0x00000002;
 constexpr DWORD LCID_ALTERNATE_SORTS = 0x00000004;
 constexpr LCID kEnUsLcid = 0x0409;
 constexpr LCID kInvariantLcid = 0x007f;
+constexpr DWORD LOCALE_WINDOWS = 0x00000001;
+constexpr DWORD LOCALE_SUPPLEMENTAL = 0x00000002;
+constexpr DWORD LOCALE_ALTERNATE_SORTS = 0x00000004;
+constexpr DWORD LOCALE_NEUTRALDATA = 0x00000010;
+constexpr DWORD LOCALE_SPECIFICDATA = 0x00000020;
 constexpr DWORD LOCALE_ALLOW_NEUTRAL_NAMES = 0x08000000;
 constexpr DWORD kLocaleNoUserOverride = 0x80000000u;
 constexpr DWORD kLocaleReturnNumber = 0x20000000u;
@@ -342,6 +347,35 @@ BOOL WINAPI EnumSystemLocalesA(LOCALE_ENUMPROCA lpLocaleEnumProc, DWORD dwFlags)
 	BOOL ret = call_LOCALE_ENUMPROCA(lpLocaleEnumProc, localeId);
 	wibo::heap::guestFree(localeId);
 	return ret;
+}
+
+BOOL WINAPI EnumSystemLocalesEx(LOCALE_ENUMPROCEX lpLocaleEnumProcEx, DWORD dwFlags, LPARAM lParam, LPVOID lpReserved) {
+	HOST_CONTEXT_GUARD();
+	DEBUG_LOG("EnumSystemLocalesEx(%p, 0x%x, 0x%x, %p)\n", lpLocaleEnumProcEx, dwFlags, lParam, lpReserved);
+	if (!lpLocaleEnumProcEx || lpReserved) {
+		setLastError(ERROR_INVALID_PARAMETER);
+		return FALSE;
+	}
+	constexpr DWORD defaultLocaleFlags = LOCALE_WINDOWS | LOCALE_SPECIFICDATA;
+	constexpr DWORD validFlags = defaultLocaleFlags | LOCALE_SUPPLEMENTAL | LOCALE_ALTERNATE_SORTS | LOCALE_NEUTRALDATA;
+	if (dwFlags & ~validFlags) {
+		setLastError(ERROR_INVALID_FLAGS);
+		return FALSE;
+	}
+	if (dwFlags && !(dwFlags & defaultLocaleFlags)) {
+		return TRUE;
+	}
+	constexpr char16_t defaultLocaleName[] = u"en-US";
+	auto *localeName = reinterpret_cast<LPWSTR>(wibo::heap::guestMalloc(sizeof(defaultLocaleName)));
+	if (!localeName) {
+		setLastError(ERROR_NOT_ENOUGH_MEMORY);
+		return FALSE;
+	}
+	std::memcpy(localeName, defaultLocaleName, sizeof(defaultLocaleName));
+	// The callback can return FALSE to stop early. That isn't an error, so ignore it.
+	call_LOCALE_ENUMPROCEX(lpLocaleEnumProcEx, localeName, defaultLocaleFlags, lParam);
+	wibo::heap::guestFree(localeName);
+	return TRUE;
 }
 
 LCID WINAPI GetUserDefaultLCID() {

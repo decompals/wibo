@@ -88,6 +88,7 @@ using PULONG = ULONG *;
 using LONGLONG __attribute__((aligned(8))) = long long;
 using ULONGLONG __attribute__((aligned(8))) = unsigned long long;
 using LONG_PTR = int;
+using LPARAM = LONG_PTR;
 using ULONG_PTR = unsigned int;
 using UINT_PTR = unsigned int;
 using DWORD_PTR = ULONG_PTR;

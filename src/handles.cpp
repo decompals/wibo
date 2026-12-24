@@ -38,6 +38,7 @@ void Handles::clear() {
 		}
 	}
 	mSlots.clear();
+	mReleases.fetch_add(1, std::memory_order_release);
 	mFreeBelow.clear();
 	mFreeAbove.clear();
 	nextIndex = 0;
@@ -123,6 +124,7 @@ bool Handles::release(HANDLE h) {
 	const auto generation = e.meta.generation + 1;
 	e = {}; // Clear entry
 	e.meta.generation = generation;
+	mReleases.fetch_add(1, std::memory_order_release);
 	uint32_t handleCount = obj->handleCount.fetch_sub(1, std::memory_order_relaxed) - 1;
 
 	if (idx <= kCompatMaxIndex) {

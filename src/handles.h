@@ -198,6 +198,9 @@ class Handles {
 	void clear();
 	HANDLE alloc(Pin<> obj, uint32_t grantedAccess, uint32_t flags);
 	bool release(HANDLE h);
+	// How many handles have been released so far. A caller that keeps an object it looked up by handle, to skip the
+	// lookup next time, compares this first: a released handle's value can be given to a new object.
+	[[nodiscard]] uint64_t releases() const { return mReleases.load(std::memory_order_acquire); }
 	Pin<> get(HANDLE h, HandleMeta *metaOut = nullptr);
 	template <ObjectBaseType T> Pin<T> getAs(HANDLE h, HandleMeta *metaOut = nullptr) {
 		HandleMeta metaOutLocal{};
@@ -232,6 +235,7 @@ class Handles {
 	std::vector<uint32_t> mFreeAbove;
 	std::deque<uint32_t> mQuarantine;
 	uint32_t nextIndex = 0;
+	std::atomic<uint64_t> mReleases{0};
 };
 
 template <class F> using factory_ptr_t = std::remove_cvref_t<std::invoke_result_t<F &>>;

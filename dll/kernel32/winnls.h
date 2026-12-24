@@ -18,6 +18,8 @@ typedef BOOL(_CC_STDCALL *LOCALE_ENUMPROCEX)(LPWSTR, DWORD, LPARAM);
 namespace kernel32 {
 
 UINT WINAPI GetACP();
+UINT WINAPI GetOEMCP();
+BOOL WINAPI SetFileApisToOEM();
 LANGID WINAPI GetSystemDefaultLangID();
 LANGID WINAPI GetUserDefaultUILanguage();
 int WINAPI GetUserDefaultLocaleName(LPWSTR lpLocaleName, int cchLocaleName);

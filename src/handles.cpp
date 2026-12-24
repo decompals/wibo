@@ -266,12 +266,9 @@ void WaitableObject::unregisterWaiter(void *context) {
 }
 
 void WaitableObject::notifyWaiters(bool abandoned) {
-	std::vector<Waiter> snapshot;
-	{
-		std::lock_guard lk(waitersMutex);
-		snapshot = waiters;
-	}
-	for (const auto &w : snapshot) {
+	// Locked during the callbacks, so that unregisterWaiter can't return, and the waiter's context go, while one runs.
+	std::lock_guard lk(waitersMutex);
+	for (const auto &w : waiters) {
 		if (w.callback) {
 			w.callback(w.context, this, w.index, abandoned);
 		}

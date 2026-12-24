@@ -337,13 +337,17 @@ struct WaitBlock {
 	explicit WaitBlock(bool waitAllIn, DWORD count) : waitAll(waitAllIn != FALSE), satisfied(count, false) {}
 
 	static void notify(void *context, WaitableObject *obj, DWORD index, bool abandoned) {
-		auto *self = static_cast<WaitBlock *>(context);
-		if (self) {
-			self->handleSignal(obj, index, abandoned, true);
+		{
+			// An earlier wait may have used up the signal before this notification got here.
+			std::lock_guard lk(obj->m);
+			if (!obj->signaled) {
+				return;
+			}
 		}
+		static_cast<WaitBlock *>(context)->handleSignal(obj, index, abandoned);
 	}
 
-	void noteInitial(WaitableObject *obj, DWORD index, bool abandoned) { handleSignal(obj, index, abandoned, false); }
+	void noteInitial(WaitableObject *obj, DWORD index, bool abandoned) { handleSignal(obj, index, abandoned); }
 
 	bool isCompleted(DWORD &outResult) {
 		std::lock_guard lk(mutex);
@@ -369,7 +373,7 @@ struct WaitBlock {
 		return true;
 	}
 
-	void handleSignal(WaitableObject *obj, DWORD index, bool abandoned, bool fromWaiter) {
+	void handleSignal(WaitableObject *obj, DWORD index, bool abandoned) {
 		if (!obj) {
 			return;
 		}
@@ -380,7 +384,7 @@ struct WaitBlock {
 				return;
 			}
 			if (satisfied[index]) {
-				// Already satisfied; nothing to do aside from cleanup below.
+				// Already satisfied; nothing to do.
 			} else if (!completed) {
 				satisfied[index] = true;
 				if (waitAll) {
@@ -399,13 +403,6 @@ struct WaitBlock {
 					notify = true;
 				}
 			}
-		}
-		// Always unregister once we've observed a signal for this waiter.
-		if (fromWaiter) {
-			obj->unregisterWaiter(this);
-		} else if (!waitAll || satisfied[index]) {
-			// Initial state satisfaction can drop registration immediately.
-			obj->unregisterWaiter(this);
 		}
 		if (notify) {
 			cv.notify_all();

@@ -209,6 +209,36 @@ static void test_fixed_address_view_at_top_of_user_range_fails(void) {
 	TEST_CHECK(CloseHandle(file));
 }
 
+static void test_sec_reserve_pages_commit_in_the_view(void) {
+	const DWORD size = 0x100000;
+	HANDLE mapping = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE | SEC_RESERVE, 0, size, NULL);
+	TEST_CHECK(mapping != NULL);
+	uint8_t *view = (uint8_t *)MapViewOfFile(mapping, FILE_MAP_WRITE, 0, 0, 0);
+	TEST_CHECK(view != NULL);
+	uint8_t *pages = (uint8_t *)VirtualAlloc(view + 0x10000, 0x2000, MEM_COMMIT, PAGE_READWRITE);
+	TEST_CHECK(pages == view + 0x10000);
+	pages[0] = 0x5A;
+	pages[0x1FFF] = 0xA5;
+	TEST_CHECK_EQ(0x5A, pages[0]);
+	TEST_CHECK_EQ(0xA5, pages[0x1FFF]);
+	TEST_CHECK(UnmapViewOfFile(view));
+	TEST_CHECK(CloseHandle(mapping));
+}
+
+static void test_sec_commit_mapping_is_usable(void) {
+	const DWORD size = 0x10000;
+	HANDLE mapping = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE | SEC_COMMIT, 0, size, NULL);
+	TEST_CHECK(mapping != NULL);
+	uint8_t *view = (uint8_t *)MapViewOfFile(mapping, FILE_MAP_WRITE, 0, 0, 0);
+	TEST_CHECK(view != NULL);
+	view[0] = 0x11;
+	view[size - 1] = 0x22;
+	TEST_CHECK_EQ(0x11, view[0]);
+	TEST_CHECK_EQ(0x22, view[size - 1]);
+	TEST_CHECK(UnmapViewOfFile(view));
+	TEST_CHECK(CloseHandle(mapping));
+}
+
 int main(void) {
 	test_readwrite_mapping_extends_file();
 	test_copy_mapping_does_not_write_file();
@@ -217,5 +247,7 @@ int main(void) {
 	test_fixed_address_view_is_not_reallocated();
 	test_fixed_address_view_does_not_replace_allocation();
 	test_fixed_address_view_at_top_of_user_range_fails();
+	test_sec_reserve_pages_commit_in_the_view();
+	test_sec_commit_mapping_is_usable();
 	return 0;
 }

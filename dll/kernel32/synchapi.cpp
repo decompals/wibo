@@ -613,6 +613,33 @@ HANDLE WINAPI CreateEventA(LPSECURITY_ATTRIBUTES lpEventAttributes, BOOL bManual
 						lpName ? reinterpret_cast<LPCWSTR>(wideName.data()) : nullptr);
 }
 
+HANDLE WINAPI OpenEventA(DWORD dwDesiredAccess, BOOL bInheritHandle, LPCSTR lpName) {
+	HOST_CONTEXT_GUARD();
+	DEBUG_LOG("OpenEventA(%u, %d, %s)\n", dwDesiredAccess, static_cast<int>(bInheritHandle),
+			  lpName ? lpName : "(null)");
+	if (!lpName) {
+		setLastError(ERROR_INVALID_PARAMETER);
+		return NO_HANDLE;
+	}
+	std::vector<uint16_t> wideName;
+	makeWideNameFromAnsi(lpName, wideName);
+	auto obj = wibo::g_namespace.get(makeU16String(reinterpret_cast<LPCWSTR>(wideName.data())));
+	if (!obj) {
+		DEBUG_LOG("-> not found\n");
+		setLastError(ERROR_FILE_NOT_FOUND);
+		return NO_HANDLE;
+	}
+	auto ev = std::move(obj).downcast<EventObject>();
+	if (!ev) {
+		// The name belongs to an object of another type
+		setLastError(ERROR_INVALID_HANDLE);
+		return NO_HANDLE;
+	}
+	HANDLE h = wibo::handles().alloc(std::move(ev), dwDesiredAccess, bInheritHandle ? HANDLE_FLAG_INHERIT : 0);
+	DEBUG_LOG("-> %p\n", h);
+	return h;
+}
+
 HANDLE WINAPI CreateSemaphoreW(LPSECURITY_ATTRIBUTES lpSemaphoreAttributes, LONG lInitialCount, LONG lMaximumCount,
 							   LPCWSTR lpName) {
 	HOST_CONTEXT_GUARD();

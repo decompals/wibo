@@ -30,6 +30,8 @@ BOOL setStdHandle(DWORD nStdHandle, HANDLE hHandle);
 std::optional<std::filesystem::path> findCaseInsensitiveFile(const std::filesystem::path &directory,
 															 const std::string &filename);
 std::filesystem::path canonicalPath(const std::filesystem::path &path);
+std::filesystem::path currentDirectory(std::error_code &ec);
+void noteCurrentDirectory(const std::filesystem::path &path);
 std::string hostPathListToWindows(const std::string &value);
 std::string windowsPathListToHost(const std::string &value);
 

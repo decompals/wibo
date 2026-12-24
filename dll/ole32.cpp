@@ -6,9 +6,11 @@
 #include "modules.h"
 
 #include <cstring>
+#include <sys/random.h>
 
 namespace {
 constexpr HRESULT E_INVALIDARG = static_cast<HRESULT>(0x80070057);
+constexpr HRESULT E_FAIL = static_cast<HRESULT>(0x80004005);
 constexpr HRESULT CO_E_CLASSSTRING = static_cast<HRESULT>(0x800401F3);
 constexpr GUID kGuidNull = {0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0}};
 
@@ -152,6 +154,42 @@ HRESULT WINAPI CLSIDFromString(LPCWSTR lpsz, GUID *pclsid) {
 	}
 
 	return parseGuidString(begin, end, *pclsid);
+}
+
+// A version 4 (random) GUID, as Windows makes.
+HRESULT WINAPI CoCreateGuid(GUID *pguid) {
+	HOST_CONTEXT_GUARD();
+	DEBUG_LOG("CoCreateGuid(%p)\n", pguid);
+	if (!pguid) {
+		return E_INVALIDARG;
+	}
+#ifdef __APPLE__
+	arc4random_buf(pguid, sizeof(GUID));
+#else
+	if (getrandom(pguid, sizeof(GUID), 0) != static_cast<ssize_t>(sizeof(GUID))) {
+		return E_FAIL;
+	}
+#endif
+	pguid->Data3 = static_cast<uint16_t>((pguid->Data3 & 0x0FFF) | 0x4000);
+	pguid->Data4[0] = static_cast<uint8_t>((pguid->Data4[0] & 0x3F) | 0x80);
+	return S_OK;
+}
+
+int WINAPI StringFromGUID2(const GUID *rguid, LPWSTR lpsz, int cchMax) {
+	HOST_CONTEXT_GUARD();
+	DEBUG_LOG("StringFromGUID2(%p, %p, %d)\n", rguid, lpsz, cchMax);
+	constexpr int kGuidChars = 39; // "{8-4-4-4-12}" and the terminator
+	if (!rguid || !lpsz || cchMax < kGuidChars) {
+		return 0;
+	}
+	char buf[kGuidChars + 1];
+	snprintf(buf, sizeof(buf), "{%08X-%04X-%04X-%02X%02X-%02X%02X%02X%02X%02X%02X}", rguid->Data1, rguid->Data2,
+			 rguid->Data3, rguid->Data4[0], rguid->Data4[1], rguid->Data4[2], rguid->Data4[3], rguid->Data4[4],
+			 rguid->Data4[5], rguid->Data4[6], rguid->Data4[7]);
+	for (int i = 0; i < kGuidChars; i++) {
+		lpsz[i] = static_cast<WCHAR>(static_cast<unsigned char>(buf[i]));
+	}
+	return kGuidChars;
 }
 
 } // namespace ole32

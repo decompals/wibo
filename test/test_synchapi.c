@@ -135,8 +135,32 @@ static void test_semaphore_waits(void) {
 	TEST_CHECK(CloseHandle(limited));
 }
 
+static void test_open_event_by_name(void) {
+	HANDLE created = CreateEventA(NULL, TRUE, FALSE, "wibo_test_open_event");
+	TEST_CHECK(created != NULL);
+	HANDLE opened = OpenEventA(EVENT_ALL_ACCESS, FALSE, "wibo_test_open_event");
+	TEST_CHECK(opened != NULL);
+	TEST_CHECK(opened != created);
+	TEST_CHECK(SetEvent(opened));
+	TEST_CHECK_EQ(WAIT_OBJECT_0, WaitForSingleObject(created, 0));
+	TEST_CHECK(CloseHandle(opened));
+	TEST_CHECK(CloseHandle(created));
+
+	SetLastError(0);
+	TEST_CHECK(OpenEventA(EVENT_ALL_ACCESS, FALSE, "wibo_test_no_such_event") == NULL);
+	TEST_CHECK_EQ(ERROR_FILE_NOT_FOUND, GetLastError());
+
+	HANDLE mutex = CreateMutexA(NULL, FALSE, "wibo_test_open_event_mutex");
+	TEST_CHECK(mutex != NULL);
+	SetLastError(0);
+	TEST_CHECK(OpenEventA(EVENT_ALL_ACCESS, FALSE, "wibo_test_open_event_mutex") == NULL);
+	TEST_CHECK_EQ(ERROR_INVALID_HANDLE, GetLastError());
+	TEST_CHECK(CloseHandle(mutex));
+}
+
 int main(void) {
 	test_mutex_contention();
 	test_semaphore_waits();
+	test_open_event_by_name();
 	return EXIT_SUCCESS;
 }

@@ -73,6 +73,26 @@ static void test_null_output_pointer_returns_invalid_arg(void) {
 	TEST_CHECK_EQ(E_INVALIDARG, hr);
 }
 
+static void test_cocreateguid_makes_distinct_version_4_guids(void) {
+	GUID a;
+	GUID b;
+	TEST_CHECK_EQ(S_OK, CoCreateGuid(&a));
+	TEST_CHECK_EQ(S_OK, CoCreateGuid(&b));
+	TEST_CHECK(!guid_equals(&a, &b));
+	TEST_CHECK_EQ(0x4000, a.Data3 & 0xF000);
+	TEST_CHECK_EQ(0x80, a.Data4[0] & 0xC0);
+}
+
+static void test_stringfromguid2_formats_a_braced_guid(void) {
+	static const WCHAR expected[] = L"{00000000-0000-0000-C000-000000000046}";
+	GUID iunknown = make_guid(0x00000000, 0x0000, 0x0000, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46);
+	WCHAR text[39];
+	TEST_CHECK_EQ(39, StringFromGUID2(&iunknown, text, 39));
+	TEST_CHECK(memcmp(expected, text, sizeof(expected)) == 0);
+	WCHAR small[38];
+	TEST_CHECK_EQ(0, StringFromGUID2(&iunknown, small, 38));
+}
+
 int main(void) {
 	test_null_string_returns_guid_null();
 	test_braced_guid_parses_iunknown();
@@ -80,5 +100,7 @@ int main(void) {
 	test_guid_with_spacing_is_rejected();
 	test_invalid_string_returns_error();
 	test_null_output_pointer_returns_invalid_arg();
+	test_cocreateguid_makes_distinct_version_4_guids();
+	test_stringfromguid2_formats_a_braced_guid();
 	return 0;
 }

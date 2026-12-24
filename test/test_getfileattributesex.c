@@ -123,6 +123,13 @@ static void test_invalid_info_level(void) {
 	TEST_CHECK_EQ(ERROR_INVALID_PARAMETER, GetLastError());
 }
 
+// Test a missing file to trigger a falure instead of a crash. Z: = host's root. No Windows test
+static void test_unreadable_folder(void) {
+	WIN32_FILE_ATTRIBUTE_DATA data;
+	TEST_CHECK(!GetFileAttributesExA("Z:\\root\\missing\\file.txt", GetFileExInfoStandard, &data));		 // Linux
+	TEST_CHECK(!GetFileAttributesExA("Z:\\var\\root\\missing\\file.txt", GetFileExInfoStandard, &data)); // macOS
+}
+
 int main(void) {
 	setup_fixture();
 
@@ -131,6 +138,7 @@ int main(void) {
 	test_missing_file();
 	test_null_name();
 	test_invalid_info_level();
+	test_unreadable_folder();
 
 	cleanup_fixture();
 	return 0;

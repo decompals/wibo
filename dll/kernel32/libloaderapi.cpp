@@ -24,6 +24,10 @@ constexpr DWORD GET_MODULE_HANDLE_EX_VALID_FLAGS = GET_MODULE_HANDLE_EX_FLAG_PIN
 												   GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT |
 												   GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS;
 
+constexpr DWORD LOAD_LIBRARY_AS_DATAFILE = 0x00000002;
+constexpr DWORD LOAD_LIBRARY_AS_IMAGE_RESOURCE = 0x00000020;
+constexpr DWORD LOAD_LIBRARY_AS_DATAFILE_EXCLUSIVE = 0x00000040;
+
 HRSRC findResourceInternal(HMODULE hModule, const wibo::ResourceIdentifier &type, const wibo::ResourceIdentifier &name,
 						   std::optional<uint16_t> language) {
 	auto *exe = wibo::executableFromModule(hModule);
@@ -298,18 +302,20 @@ HMODULE WINAPI LoadLibraryW(LPCWSTR lpLibFileName) {
 HMODULE WINAPI LoadLibraryExA(LPCSTR lpLibFileName, HANDLE hFile, DWORD dwFlags) {
 	HOST_CONTEXT_GUARD();
 	(void)hFile;
-	// TODO: handle dwFlags properly
+	// TODO: handle dwFlags and other flags properly
 	DEBUG_LOG("LoadLibraryExA(%s, %x)\n", lpLibFileName, dwFlags);
+	if (dwFlags & (LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_DATAFILE_EXCLUSIVE | LOAD_LIBRARY_AS_IMAGE_RESOURCE)) {
+		const auto *info = wibo::loadModuleAsData(lpLibFileName);
+		return info ? info->handle : NO_HANDLE;
+	}
 	return LoadLibraryA(lpLibFileName);
 }
 
 HMODULE WINAPI LoadLibraryExW(LPCWSTR lpLibFileName, HANDLE hFile, DWORD dwFlags) {
 	HOST_CONTEXT_GUARD();
-	(void)hFile;
-	// TOOD: handle dwFlags properly
 	DEBUG_LOG("LoadLibraryExW(%x) -> ", dwFlags);
 	auto filename = wideStringToString(lpLibFileName);
-	return LoadLibraryA(filename.c_str());
+	return LoadLibraryExA(filename.c_str(), hFile, dwFlags);
 }
 
 BOOL WINAPI FreeLibrary(HMODULE hLibModule) {

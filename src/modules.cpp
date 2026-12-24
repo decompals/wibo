@@ -1451,6 +1451,36 @@ ModuleInfo *loadModule(const char *dllName) {
 	return nullptr;
 }
 
+ModuleInfo *loadModuleAsData(const char *dllName) {
+	const ModuleInfo *loaded = findLoadedModule(dllName);
+	if (loaded && !loaded->moduleStub) {
+		return loadModule(dllName);
+	}
+	auto reg = registry();
+	const auto path = resolveModuleOnDisk(*reg, dllName, false);
+	if (!path) {
+		return loadModule(dllName);
+	}
+
+	DEBUG_LOG("loadModuleAsData(%s)\n", path->c_str());
+	auto info = std::make_shared<ModuleInfo>();
+	info->handle = g_nextStubHandle++;
+	info->originalName = dllName;
+	info->normalizedName = normalizedBaseKey(parseModuleName(dllName));
+	info->resolvedPath = *path;
+	info->refCount = 1;
+	// Give each load its own entry, with no alias. Otherwise a later load as code would find this one.
+	const std::string key = storageKeyForPath(*path) + "|" + std::to_string(info->handle);
+	ModuleInfo *raw = info.get();
+	reg->modulesByKey[key] = std::move(info);
+	if (!executableFromModule(raw->handle)) {
+		reg->modulesByKey.erase(key);
+		kernel32::setLastError(ERROR_BAD_EXE_FORMAT);
+		return nullptr;
+	}
+	return raw;
+}
+
 void freeModule(ModuleInfo *info) {
 	auto reg = registry();
 	if (!info || info->refCount == UINT_MAX) {
@@ -1467,9 +1497,6 @@ void freeModule(ModuleInfo *info) {
 		}
 		callDllMain(*info, DLL_PROCESS_DETACH, nullptr);
 		releaseModuleTls(*info);
-		std::string key = info->resolvedPath.empty() ? storageKeyForBuiltin(info->normalizedName)
-													 : storageKeyForPath(info->resolvedPath);
-		reg->modulesByKey.erase(key);
 		for (auto it = reg->modulesByAlias.begin(); it != reg->modulesByAlias.end();) {
 			if (it->second == info) {
 				it = reg->modulesByAlias.erase(it);
@@ -1477,6 +1504,7 @@ void freeModule(ModuleInfo *info) {
 				++it;
 			}
 		}
+		std::erase_if(reg->modulesByKey, [info](const auto &entry) { return entry.second.get() == info; });
 	}
 }
 

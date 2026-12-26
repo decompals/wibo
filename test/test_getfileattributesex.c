@@ -123,11 +123,17 @@ static void test_invalid_info_level(void) {
 	TEST_CHECK_EQ(ERROR_INVALID_PARAMETER, GetLastError());
 }
 
-// Test a missing file to trigger a falure instead of a crash. Z: = host's root. No Windows test
+// Looking inside a folder we can't read should fail, not crash. Z: is the host's root.
+// These folders don't exist on Windows, so there it only checks that the calls fail.
 static void test_unreadable_folder(void) {
 	WIN32_FILE_ATTRIBUTE_DATA data;
 	TEST_CHECK(!GetFileAttributesExA("Z:\\root\\missing\\file.txt", GetFileExInfoStandard, &data));		 // Linux
 	TEST_CHECK(!GetFileAttributesExA("Z:\\var\\root\\missing\\file.txt", GetFileExInfoStandard, &data)); // macOS
+
+	// Windows accepts any folder here, so only check that it doesn't crash.
+	SetDllDirectoryA("Z:\\root\\missing");
+	SetDllDirectoryA("Z:\\var\\root\\missing");
+	SetDllDirectoryA(NULL);
 }
 
 int main(void) {

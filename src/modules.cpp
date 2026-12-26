@@ -1244,7 +1244,27 @@ ModuleInfo *findLoadedModule(const char *name) {
 	return info;
 }
 
-static ModuleInfo *loadModuleInternal(const std::string &dllName) {
+// Maps the module's file without relocations or imports, unless it's already mapped.
+static Executable *ensureExecutable(ModuleInfo &info) {
+	if (!info.executable && !info.resolvedPath.empty()) {
+		FILE *file = fopen(info.resolvedPath.c_str(), "rb");
+		if (!file) {
+			perror("ensureExecutable");
+			return nullptr;
+		}
+		auto executable = std::make_unique<Executable>();
+		if (!executable->loadPE(file, false)) {
+			DEBUG_LOG("ensureExecutable: failed to load %s\n", info.resolvedPath.c_str());
+			fclose(file);
+			return nullptr;
+		}
+		fclose(file);
+		info.executable = std::move(executable);
+	}
+	return info.executable.get();
+}
+
+static ModuleInfo *loadModuleInternal(const std::string &dllName, bool asData) {
 	auto reg = registry();
 	ParsedModuleName parsed = parseModuleName(dllName);
 	DWORD diskError = ERROR_SUCCESS;
@@ -1259,6 +1279,23 @@ static ModuleInfo *loadModuleInternal(const std::string &dllName) {
 			}
 			registerExternalModuleAliases(*reg, dllName, files::canonicalPath(path), info);
 			return info;
+		}
+		if (asData) {
+			DEBUG_LOG("  loading %s as data\n", path.c_str());
+			auto info = std::make_shared<ModuleInfo>();
+			info->handle = g_nextStubHandle++;
+			info->originalName = dllName;
+			info->normalizedName = normalizedBaseKey(parsed);
+			info->resolvedPath = files::canonicalPath(path);
+			info->refCount = 1;
+			if (!ensureExecutable(*info)) {
+				diskError = ERROR_BAD_EXE_FORMAT;
+				return nullptr;
+			}
+			// Don't add an alias, or a later LoadLibrary would find this copy instead of loading the code.
+			ModuleInfo *raw = info.get();
+			reg->modulesByKey[key + "|" + std::to_string(info->handle)] = std::move(info);
+			return raw;
 		}
 		reg.lock.unlock();
 
@@ -1411,12 +1448,12 @@ static ModuleInfo *loadModuleInternal(const std::string &dllName) {
 	return nullptr;
 }
 
-ModuleInfo *loadModule(const char *dllName) {
+ModuleInfo *loadModule(const char *dllName, bool asData) {
 	if (!dllName || *dllName == '\0') {
 		kernel32::setLastError(ERROR_INVALID_PARAMETER);
 		return nullptr;
 	}
-	DEBUG_LOG("loadModule(%s)\n", dllName);
+	DEBUG_LOG("loadModule(%s, %d)\n", dllName, asData);
 	std::string_view requested{dllName};
 
 	const auto parsed = parseModuleName(requested);
@@ -1432,7 +1469,7 @@ ModuleInfo *loadModule(const char *dllName) {
 	}
 
 	// DWORD lastError = kernel32::getLastError();
-	if (auto *info = loadModuleInternal(std::string{requested})) {
+	if (auto *info = loadModuleInternal(std::string{requested}, asData)) {
 		return info;
 	}
 	if (kernel32::getLastError() != ERROR_MOD_NOT_FOUND) {
@@ -1451,36 +1488,6 @@ ModuleInfo *loadModule(const char *dllName) {
 	return nullptr;
 }
 
-ModuleInfo *loadModuleAsData(const char *dllName) {
-	const ModuleInfo *loaded = findLoadedModule(dllName);
-	if (loaded && !loaded->moduleStub) {
-		return loadModule(dllName);
-	}
-	auto reg = registry();
-	const auto path = resolveModuleOnDisk(*reg, dllName, false);
-	if (!path) {
-		return loadModule(dllName);
-	}
-
-	DEBUG_LOG("loadModuleAsData(%s)\n", path->c_str());
-	auto info = std::make_shared<ModuleInfo>();
-	info->handle = g_nextStubHandle++;
-	info->originalName = dllName;
-	info->normalizedName = normalizedBaseKey(parseModuleName(dllName));
-	info->resolvedPath = *path;
-	info->refCount = 1;
-	// Give each load its own entry, with no alias. Otherwise a later load as code would find this one.
-	const std::string key = storageKeyForPath(*path) + "|" + std::to_string(info->handle);
-	ModuleInfo *raw = info.get();
-	reg->modulesByKey[key] = std::move(info);
-	if (!executableFromModule(raw->handle)) {
-		reg->modulesByKey.erase(key);
-		kernel32::setLastError(ERROR_BAD_EXE_FORMAT);
-		return nullptr;
-	}
-	return raw;
-}
-
 void freeModule(ModuleInfo *info) {
 	auto reg = registry();
 	if (!info || info->refCount == UINT_MAX) {
@@ -1497,13 +1504,7 @@ void freeModule(ModuleInfo *info) {
 		}
 		callDllMain(*info, DLL_PROCESS_DETACH, nullptr);
 		releaseModuleTls(*info);
-		for (auto it = reg->modulesByAlias.begin(); it != reg->modulesByAlias.end();) {
-			if (it->second == info) {
-				it = reg->modulesByAlias.erase(it);
-			} else {
-				++it;
-			}
-		}
+		std::erase_if(reg->modulesByAlias, [info](const auto &entry) { return entry.second == info; });
 		std::erase_if(reg->modulesByKey, [info](const auto &entry) { return entry.second.get() == info; });
 	}
 }
@@ -1587,25 +1588,7 @@ void *resolveMissingImportByOrdinal(const char *dllName, uint16_t ordinal) {
 
 Executable *executableFromModule(HMODULE module) {
 	ModuleInfo *info = moduleInfoFromHandle(module);
-	if (!info) {
-		return nullptr;
-	}
-	if (!info->executable && !info->resolvedPath.empty()) {
-		FILE *file = fopen(info->resolvedPath.c_str(), "rb");
-		if (!file) {
-			perror("executableFromModule");
-			return nullptr;
-		}
-		auto executable = std::make_unique<Executable>();
-		if (!executable->loadPE(file, false)) {
-			DEBUG_LOG("executableFromModule: failed to load %s\n", info->resolvedPath.c_str());
-			fclose(file);
-			return nullptr;
-		}
-		fclose(file);
-		info->executable = std::move(executable);
-	}
-	return info->executable.get();
+	return info ? ensureExecutable(*info) : nullptr;
 }
 
 std::unordered_map<std::string, ModulePtr> allLoadedModules() {

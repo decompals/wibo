@@ -562,9 +562,13 @@ if (WIBO_ENABLE_FIXTURE_TESTS)
         wibo_add_fixture_dll(NAME dll_attach_failure SOURCES test/dll_attach_failure.c)
         wibo_add_fixture_dll(NAME thread_notifications SOURCES test/thread_notifications.c)
         wibo_add_fixture_dll(NAME tls_reloc SOURCES test/tls_reloc_dll.c)
-        # Only resources, and no relocations, at the address the test program itself takes
+        # Used by test_load_as_data. Deliberately giving it the test program's address and no relocations,
+        # so it can't be loaded as code. The test checks that it still loads as data.
         wibo_add_fixture_dll(NAME resource_only SOURCES ${WIBO_TEST_BIN_DIR}/test_resources_res.o
             COMPILE_OPTIONS -nostdlib -Wl,--entry=0,--image-base=0x400000,--disable-dynamicbase,--disable-reloc-section)
+        # The same DLL at a free address, so this one does load as code while nothing else is there.
+        wibo_add_fixture_dll(NAME fixed_address SOURCES ${WIBO_TEST_BIN_DIR}/test_resources_res.o
+            COMPILE_OPTIONS -nostdlib -Wl,--entry=0,--image-base=0x20000000,--disable-dynamicbase,--disable-reloc-section)
 
         # Resources for test_resources
         add_custom_command(

@@ -8,7 +8,7 @@ static void check_string(HMODULE module) {
 	TEST_CHECK_STR_EQ("Resource string 100", text);
 }
 
-// Nothing in the file is fit to run, so only its resources can be used.
+// resource_only.dll has no code, just resources.
 static void test_resources(DWORD flags) {
 	HMODULE a = LoadLibraryExA("resource_only.dll", NULL, flags);
 	TEST_CHECK_MSG(a != NULL, "flags %lx: error %lu", flags, GetLastError());
@@ -22,7 +22,7 @@ static void test_resources(DWORD flags) {
 	TEST_CHECK(FreeLibrary(w));
 }
 
-// The DllMain of dll_attach_failure.dll refuses, so the DLL loads only if it isn't called.
+// dll_attach_failure.dll's DllMain always fails, so this only works if we don't call it.
 static void test_no_dll_main(void) {
 	HMODULE data = LoadLibraryExA("dll_attach_failure.dll", NULL, LOAD_LIBRARY_AS_DATAFILE);
 	TEST_CHECK(data != NULL);
@@ -40,6 +40,17 @@ static void test_loaded_as_code_first(void) {
 	TEST_CHECK(GetModuleHandleA("external_exports.dll") == NULL);
 }
 
+// fixed_address.dll can't be relocated, so the data copy has to stay out of its way.
+static void test_loaded_as_data_first(void) {
+	HMODULE data = LoadLibraryExA("fixed_address.dll", NULL, LOAD_LIBRARY_AS_DATAFILE);
+	TEST_CHECK(data != NULL);
+	HMODULE code = LoadLibraryA("fixed_address.dll");
+	TEST_CHECK_MSG(code != NULL, "error %lu", GetLastError());
+	TEST_CHECK(code != data);
+	TEST_CHECK(FreeLibrary(code));
+	TEST_CHECK(FreeLibrary(data));
+}
+
 int main(void) {
 	test_resources(LOAD_LIBRARY_AS_DATAFILE);
 	test_resources(LOAD_LIBRARY_AS_DATAFILE_EXCLUSIVE);
@@ -47,6 +58,7 @@ int main(void) {
 	test_resources(LOAD_LIBRARY_AS_DATAFILE_EXCLUSIVE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
 	test_no_dll_main();
 	test_loaded_as_code_first();
+	test_loaded_as_data_first();
 
 	TEST_CHECK(LoadLibraryExA("no_such_file.dll", NULL, LOAD_LIBRARY_AS_DATAFILE) == NULL);
 	TEST_CHECK(LoadLibraryExA("test_load_as_data.c", NULL, LOAD_LIBRARY_AS_DATAFILE) == NULL);

@@ -10,6 +10,7 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <sys/random.h>
 #include <unordered_map>
 
 namespace {
@@ -18,6 +19,7 @@ constexpr RPC_STATUS RPC_S_OK = 0;
 constexpr RPC_STATUS RPC_S_INVALID_STRING_BINDING = 1700;
 constexpr RPC_STATUS RPC_S_INVALID_BINDING = 1702;
 constexpr RPC_STATUS RPC_S_SERVER_UNAVAILABLE = 1722;
+constexpr RPC_STATUS RPC_S_UUID_NO_ADDRESS = 1739;
 constexpr RPC_STATUS RPC_S_INVALID_ARG = 87;
 constexpr RPC_STATUS RPC_S_OUT_OF_MEMORY = 14;
 
@@ -227,12 +229,21 @@ RPC_STATUS WINAPI RpcStringFreeW(GUEST_PTR *string) {
 	return RPC_S_OK;
 }
 
-CLIENT_CALL_RETURN CDECL_NO_CONV NdrClientCall2(PMIDL_STUB_DESC stubDescriptor, PFORMAT_STRING format, ...) {
-	DEBUG_LOG("STUB: NdrClientCall2 stubDescriptor=%p format=%p\n", stubDescriptor, format);
-	CLIENT_CALL_RETURN result = {};
-	result.Simple = RPC_S_SERVER_UNAVAILABLE;
-	DEBUG_LOG("NdrClientCall2 returning RPC_S_SERVER_UNAVAILABLE\n");
-	return result;
+LONG_PTR CDECL NdrClientCall2(PMIDL_STUB_DESC stubDescriptor, PFORMAT_STRING format) {
+	HOST_CONTEXT_GUARD();
+	DEBUG_LOG("STUB: NdrClientCall2(%p, %p)\n", stubDescriptor, format);
+	return RPC_S_SERVER_UNAVAILABLE;
+}
+
+RPC_STATUS WINAPI UuidCreate(GUID *uuid) {
+	HOST_CONTEXT_GUARD();
+	DEBUG_LOG("UuidCreate(%p)\n", uuid);
+	if (getentropy(uuid, sizeof(*uuid)) != 0) {
+		return RPC_S_UUID_NO_ADDRESS;
+	}
+	uuid->Data3 = static_cast<USHORT>((uuid->Data3 & 0x0FFF) | 0x4000);
+	uuid->Data4[0] = static_cast<UCHAR>((uuid->Data4[0] & 0x3F) | 0x80);
+	return RPC_S_OK;
 }
 
 VOID WINAPI NdrServerCall2(PRPC_MESSAGE message) {

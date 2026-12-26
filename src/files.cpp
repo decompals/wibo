@@ -136,7 +136,8 @@ std::filesystem::path pathFromWindows(const char *inStr) {
 	// Return as-is if it exists, else traverse the filesystem looking for
 	// a path that matches case insensitively
 	std::filesystem::path path = std::filesystem::path(str).lexically_normal();
-	if (std::filesystem::exists(path)) {
+	std::error_code ec;
+	if (std::filesystem::exists(path, ec)) {
 		return path;
 	}
 
@@ -144,10 +145,9 @@ std::filesystem::path pathFromWindows(const char *inStr) {
 	bool followingExisting = true;
 	for (const auto &component : path) {
 		std::filesystem::path newPath2 = newPath / component;
-		if (followingExisting && !std::filesystem::exists(newPath2) &&
+		if (followingExisting && !std::filesystem::exists(newPath2, ec) &&
 			(component != ".." && component != "." && component != "")) {
 			followingExisting = false;
-			std::error_code ec;
 			std::filesystem::directory_iterator iter{newPath, ec};
 			if (!ec) {
 				for (std::filesystem::path entry : iter) {

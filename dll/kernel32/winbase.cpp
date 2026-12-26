@@ -656,7 +656,8 @@ BOOL WINAPI SetDllDirectoryA(LPCSTR lpPathName) {
 	}
 
 	std::filesystem::path hostPath = files::pathFromWindows(lpPathName);
-	if (hostPath.empty() || !std::filesystem::exists(hostPath)) {
+	std::error_code ec;
+	if (hostPath.empty() || !std::filesystem::exists(hostPath, ec)) {
 		setLastError(ERROR_PATH_NOT_FOUND);
 		return FALSE;
 	}

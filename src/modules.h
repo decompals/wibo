@@ -126,7 +126,7 @@ std::unordered_map<std::string, ModulePtr> allLoadedModules();
 bool initializeModuleTls(ModuleInfo &module);
 void releaseModuleTls(ModuleInfo &module);
 
-ModuleInfo *loadModule(const char *name);
+ModuleInfo *loadModule(const char *name, bool asData = false);
 void freeModule(ModuleInfo *info);
 void *findExportByName(ModuleInfo *info, const char *funcName);
 void *findExportByOrdinal(ModuleInfo *info, uint16_t ordinal);

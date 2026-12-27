@@ -135,7 +135,34 @@ static void test_semaphore_waits(void) {
 	TEST_CHECK(CloseHandle(limited));
 }
 
+static DWORD WINAPI open_and_close(LPVOID param) {
+	(void)param;
+	for (int i = 0; i < 5000; ++i) {
+		HANDLE first = CreateEventA(NULL, TRUE, FALSE, "wibo_test_shared_name");
+		TEST_CHECK(first != NULL);
+		HANDLE second = CreateEventA(NULL, TRUE, FALSE, "wibo_test_shared_name");
+		TEST_CHECK_EQ(ERROR_ALREADY_EXISTS, GetLastError());
+		TEST_CHECK(CloseHandle(second));
+		TEST_CHECK(CloseHandle(first));
+	}
+	return 0;
+}
+
+// A name lasts until its last handle is closed.
+static void test_shared_name(void) {
+	HANDLE threads[3];
+	for (int i = 0; i < 3; ++i) {
+		threads[i] = CreateThread(NULL, 0, open_and_close, NULL, 0, NULL);
+		TEST_CHECK(threads[i] != NULL);
+	}
+	for (int i = 0; i < 3; ++i) {
+		TEST_CHECK_EQ(WAIT_OBJECT_0, WaitForSingleObject(threads[i], 60000));
+		TEST_CHECK(CloseHandle(threads[i]));
+	}
+}
+
 int main(void) {
+	test_shared_name();
 	test_mutex_contention();
 	test_semaphore_waits();
 	return EXIT_SUCCESS;

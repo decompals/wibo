@@ -47,7 +47,12 @@ int main(void) {
 
 	HANDLE thread = CreateThread(NULL, 0, workerProc, NULL, 0, NULL);
 	TEST_CHECK_MSG(thread != NULL, "CreateThread failed: %lu", (unsigned long)GetLastError());
-	DWORD wait_result = WaitForSingleObject(thread, 1000);
+	// Poll so we notice if the thread counts as finished before the DLL has been told.
+	DWORD wait_result;
+	DWORD start = GetTickCount();
+	do {
+		wait_result = WaitForSingleObject(thread, 0);
+	} while (wait_result == WAIT_TIMEOUT && GetTickCount() - start < 1000);
 	TEST_CHECK_EQ(WAIT_OBJECT_0, wait_result);
 	TEST_CHECK(CloseHandle(thread));
 

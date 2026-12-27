@@ -16,6 +16,7 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpReserved) {
         InterlockedIncrement(&g_threadAttachCount);
         break;
     case DLL_THREAD_DETACH:
+        Sleep(20); // 20 ms, so the test can catch a thread that counts as finished too early
         InterlockedIncrement(&g_threadDetachCount);
         break;
     case DLL_PROCESS_DETACH:

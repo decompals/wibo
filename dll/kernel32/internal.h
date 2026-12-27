@@ -122,18 +122,11 @@ struct EventObject final : WaitableObject {
 	explicit EventObject(bool manual) : WaitableObject(kType), manualReset(manual) {}
 
 	void set() {
-		bool resetAll = false;
 		{
 			std::lock_guard lk(m);
 			signaled = true;
-			resetAll = manualReset;
 		}
-		if (resetAll) {
-			cv.notify_all();
-		} else {
-			cv.notify_one();
-		}
-		notifyWaiters(false);
+		notifyWaiters();
 	}
 
 	void reset() {

@@ -103,17 +103,17 @@ void threadCleanup(void *param) {
 	if (!obj) {
 		return;
 	}
+	g_currentThreadObject = nullptr;
+	wibo::notifyDllThreadDetach();
+	wibo::uninstallTebForCurrentThread();
+	// TODO: mark mutexes owned by this thread as abandoned
 	{
 		std::lock_guard lk(obj->m);
 		obj->signaled = true;
 		// Exit code set before pthread_exit
 	}
-	g_currentThreadObject = nullptr;
-	wibo::notifyDllThreadDetach();
-	wibo::uninstallTebForCurrentThread();
-	// TODO: mark mutexes owned by this thread as abandoned
 	obj->cv.notify_all();
-	obj->notifyWaiters(false);
+	obj->notifyWaiters();
 	detail::deref(obj);
 }
 

@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <mutex>
 #include <shared_mutex>
 #include <utility>
 #include <vector>
@@ -54,20 +55,19 @@ struct WaitableObject : ObjectBase {
 	std::mutex m;
 	std::condition_variable cv;
 
-	using WaiterCallback = void (*)(void *, WaitableObject *, DWORD, bool);
+	using WaiterCallback = void (*)(void *);
 	struct Waiter {
 		WaiterCallback callback = nullptr;
 		void *context = nullptr;
-		DWORD index = 0;
 	};
 	std::mutex waitersMutex;
 	std::vector<Waiter> waiters;
 
 	explicit WaitableObject(ObjectType t) : ObjectBase(t) { flags |= Of_Waitable; }
 
-	void registerWaiter(void *context, DWORD index, WaiterCallback cb);
+	void registerWaiter(void *context, WaiterCallback cb);
 	void unregisterWaiter(void *context);
-	void notifyWaiters(bool abandoned);
+	void notifyWaiters();
 };
 
 namespace detail {
@@ -245,6 +245,8 @@ class Namespace {
 	bool insert(const std::u16string &name, ObjectBase *obj, bool permanent = false);
 	void remove(ObjectBase *obj);
 	Pin<> get(const std::u16string &name);
+	// Hold this from looking up a name until its handle exists, so the name can't be removed in between.
+	[[nodiscard]] std::unique_lock<std::recursive_mutex> lockForOpen() { return std::unique_lock(mOpenMutex); }
 
 	template <ObjectBaseType T> Pin<T> getAs(const std::u16string &name) {
 		if (auto pin = get(name)) {
@@ -282,6 +284,7 @@ class Namespace {
 		Entry(ObjectBase *o, bool p) : obj(o), permanent(p) {}
 	};
 
+	std::recursive_mutex mOpenMutex;
 	mutable std::shared_mutex m;
 	std::unordered_map<std::u16string, Entry> mTable;
 };

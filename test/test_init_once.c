@@ -183,9 +183,36 @@ static void test_async_init_once(void) {
 	TEST_CHECK(context == finalContext);
 }
 
+static INIT_ONCE g_failing = INIT_ONCE_STATIC_INIT;
+
+static DWORD WINAPI fail_repeatedly(LPVOID param) {
+	(void)param;
+	for (int n = 0; n < 20000; n++) {
+		BOOL pending = FALSE;
+		TEST_CHECK(InitOnceBeginInitialize(&g_failing, 0, &pending, NULL));
+		TEST_CHECK(pending);
+		TEST_CHECK(InitOnceComplete(&g_failing, INIT_ONCE_INIT_FAILED, NULL));
+	}
+	return 0;
+}
+
+// When one thread fails, the next retries right away, maybe while the first is still inside InitOnceComplete.
+static void test_failures_in_a_row(void) {
+	HANDLE threads[3];
+	for (int i = 0; i < 3; i++) {
+		threads[i] = CreateThread(NULL, 0, fail_repeatedly, NULL, 0, NULL);
+		TEST_CHECK(threads[i] != NULL);
+	}
+	for (int i = 0; i < 3; i++) {
+		TEST_CHECK_EQ(WAIT_OBJECT_0, WaitForSingleObject(threads[i], 30000));
+		TEST_CHECK(CloseHandle(threads[i]));
+	}
+}
+
 int main(void) {
 	test_basic_init_once();
 	test_init_once_failure();
 	test_async_init_once();
+	test_failures_in_a_row();
 	return 0;
 }

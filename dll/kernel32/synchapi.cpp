@@ -57,7 +57,8 @@ constexpr size_t sizeToIndex(size_t size) {
 	return index >= kSupportedAddressSizes ? -1 : index;
 }
 
-std::shared_ptr<AddressWaitQueue> getWaitQueue(void *address) {
+// Find and join the queue in one step, so cleanupWaitQueue can't drop it in between.
+std::shared_ptr<AddressWaitQueue> joinWaitQueue(void *address, size_t sizeIndex) {
 	std::lock_guard lk(g_waitAddressMutex);
 	auto &slot = g_waitAddressQueues[address];
 	auto queue = slot.lock();
@@ -65,6 +66,9 @@ std::shared_ptr<AddressWaitQueue> getWaitQueue(void *address) {
 		queue = std::make_shared<AddressWaitQueue>();
 		slot = queue;
 	}
+	std::lock_guard queueLock(queue->mutex);
+	queue->waiterCount++;
+	queue->sizeCounts[sizeIndex]++;
 	return queue;
 }
 
@@ -106,36 +110,16 @@ struct WaitRegistration {
 	void *address;
 	std::shared_ptr<AddressWaitQueue> queue;
 	size_t sizeIndex;
-	bool registered = false;
 
-	WaitRegistration(void *addr, std::shared_ptr<AddressWaitQueue> q, size_t idx)
-		: address(addr), queue(std::move(q)), sizeIndex(idx) {}
-
-	void registerWaiter() {
-		if (!queue) {
-			return;
-		}
-		std::lock_guard lk(queue->mutex);
-		queue->waiterCount++;
-		queue->sizeCounts[sizeIndex]++;
-		registered = true;
-	}
-
-	void unregister() {
-		if (!queue || !registered) {
-			return;
-		}
-		std::lock_guard lk(queue->mutex);
-		queue->waiterCount--;
-		queue->sizeCounts[sizeIndex]--;
-		registered = false;
-	}
+	WaitRegistration(void *addr, size_t idx) : address(addr), queue(joinWaitQueue(addr, idx)), sizeIndex(idx) {}
 
 	~WaitRegistration() {
-		unregister();
-		if (queue) {
-			cleanupWaitQueue(address, queue);
+		{
+			std::lock_guard lk(queue->mutex);
+			queue->waiterCount--;
+			queue->sizeCounts[sizeIndex]--;
 		}
+		cleanupWaitQueue(address, queue);
 	}
 };
 
@@ -273,12 +257,6 @@ template <typename T> bool waitOnAddressTyped(VOID volatile *addressVoid, PVOID 
 	}
 
 	void *queueKey = const_cast<void *>(addressVoid);
-	auto queue = getWaitQueue(queueKey);
-	if (!queue) {
-		kernel32::setLastError(ERROR_GEN_FAILURE);
-		return false;
-	}
-
 	int sizeIdx = sizeToIndex(sizeof(T));
 	DEBUG_LOG("size: %d, index %d\n", sizeof(T), sizeIdx);
 	if (sizeIdx < 0) {
@@ -286,8 +264,8 @@ template <typename T> bool waitOnAddressTyped(VOID volatile *addressVoid, PVOID 
 		return false;
 	}
 
-	WaitRegistration registration(queueKey, queue, static_cast<size_t>(sizeIdx));
-	registration.registerWaiter();
+	WaitRegistration registration(queueKey, static_cast<size_t>(sizeIdx));
+	auto &queue = registration.queue;
 
 	if (dwMilliseconds == INFINITE) {
 		while (__atomic_load_n(address, __ATOMIC_ACQUIRE) == compareValue) {
@@ -333,92 +311,126 @@ void makeWideNameFromAnsi(LPCSTR ansiName, std::vector<uint16_t> &outWide) {
 	outWide = stringToWideString(ansiName);
 }
 
-struct WaitBlock {
-	explicit WaitBlock(bool waitAllIn, DWORD count) : waitAll(waitAllIn != FALSE), satisfied(count, false) {}
-
-	static void notify(void *context, WaitableObject *obj, DWORD index, bool abandoned) {
-		auto *self = static_cast<WaitBlock *>(context);
-		if (self) {
-			self->handleSignal(obj, index, abandoned, true);
-		}
+// Returns true if the object is available, so a wait by this thread would succeed.
+// The caller must have locked obj.m.
+bool canTake(const WaitableObject &obj, pthread_t waiter) {
+	if (obj.type == ObjectType::Semaphore) {
+		return static_cast<const kernel32::SemaphoreObject &>(obj).count > 0;
 	}
+	if (obj.type == ObjectType::Mutex) {
+		const auto &mu = static_cast<const kernel32::MutexObject &>(obj);
+		return !mu.ownerValid || mu.abandoned || pthread_equal(mu.owner, waiter);
+	}
+	return obj.signaled;
+}
 
-	void noteInitial(WaitableObject *obj, DWORD index, bool abandoned) { handleSignal(obj, index, abandoned, false); }
-
-	bool isCompleted(DWORD &outResult) {
-		std::lock_guard lk(mutex);
-		if (!completed) {
+// Take the object for this thread. Call after canTake, without unlocking obj.m in between.
+// Returns true if it was an abandoned mutex.
+bool take(WaitableObject &obj, pthread_t waiter) {
+	if (obj.type == ObjectType::Event) {
+		if (!static_cast<kernel32::EventObject &>(obj).manualReset) {
+			obj.signaled = false;
+		}
+	} else if (obj.type == ObjectType::Semaphore) {
+		obj.signaled = --static_cast<kernel32::SemaphoreObject &>(obj).count > 0;
+	} else if (obj.type == ObjectType::Mutex) {
+		auto &mu = static_cast<kernel32::MutexObject &>(obj);
+		// Recursive acquisition
+		if (mu.ownerValid && pthread_equal(mu.owner, waiter)) {
+			++mu.recursionCount;
 			return false;
 		}
-		outResult = result;
-		return true;
+		mu.owner = waiter;
+		mu.ownerValid = true;
+		mu.recursionCount = 1;
+		mu.signaled = false;
+		// Acquire and report abandoned
+		return std::exchange(mu.abandoned, false);
 	}
+	return false;
+}
 
-	bool waitUntil(const std::optional<std::chrono::steady_clock::time_point> &deadline, DWORD &outResult) {
-		std::unique_lock lk(mutex);
-		if (!completed) {
-			if (deadline) {
-				if (!cv.wait_until(lk, *deadline, [&] { return completed; })) {
-					return false;
-				}
-			} else {
-				cv.wait(lk, [&] { return completed; });
+// Takes one object, or all of them with waitAll. Returns nullopt if we have to keep waiting.
+std::optional<DWORD> tryTake(const std::vector<Pin<WaitableObject>> &objects, bool waitAll, pthread_t waiter) {
+	if (!waitAll) {
+		for (DWORD i = 0; i < objects.size(); ++i) {
+			std::lock_guard lk(objects[i]->m);
+			if (canTake(*objects[i], waiter)) {
+				return (take(*objects[i], waiter) ? WAIT_ABANDONED : WAIT_OBJECT_0) + i;
 			}
 		}
-		outResult = result;
-		return true;
+		return std::nullopt;
 	}
 
-	void handleSignal(WaitableObject *obj, DWORD index, bool abandoned, bool fromWaiter) {
-		if (!obj) {
-			return;
-		}
-		bool notify = false;
-		{
-			std::lock_guard lk(mutex);
-			if (index >= satisfied.size()) {
-				return;
-			}
-			if (satisfied[index]) {
-				// Already satisfied; nothing to do aside from cleanup below.
-			} else if (!completed) {
-				satisfied[index] = true;
-				if (waitAll) {
-					if (abandoned) {
-						result = WAIT_ABANDONED + index;
-						completed = true;
-						notify = true;
-					} else if (std::all_of(satisfied.begin(), satisfied.end(), [](bool v) { return v; })) {
-						result = WAIT_OBJECT_0;
-						completed = true;
-						notify = true;
-					}
-				} else {
-					result = abandoned ? (WAIT_ABANDONED + index) : (WAIT_OBJECT_0 + index);
-					completed = true;
-					notify = true;
-				}
-			}
-		}
-		// Always unregister once we've observed a signal for this waiter.
-		if (fromWaiter) {
-			obj->unregisterWaiter(this);
-		} else if (!waitAll || satisfied[index]) {
-			// Initial state satisfaction can drop registration immediately.
-			obj->unregisterWaiter(this);
-		}
-		if (notify) {
-			cv.notify_all();
+	// Always lock in address order so two waits can't deadlock, and skip duplicates so we don't lock one twice.
+	std::vector<WaitableObject *> sorted;
+	for (const auto &obj : objects) {
+		sorted.push_back(obj.get());
+	}
+	std::sort(sorted.begin(), sorted.end());
+	sorted.erase(std::unique(sorted.begin(), sorted.end()), sorted.end());
+	std::vector<std::unique_lock<std::mutex>> locks;
+	for (auto *obj : sorted) {
+		locks.emplace_back(obj->m);
+	}
+	if (!std::all_of(sorted.begin(), sorted.end(), [&](const auto *obj) { return canTake(*obj, waiter); })) {
+		return std::nullopt;
+	}
+	DWORD result = WAIT_OBJECT_0;
+	for (auto *obj : sorted) {
+		if (take(*obj, waiter)) {
+			result = WAIT_ABANDONED;
 		}
 	}
+	return result;
+}
 
+struct WaitBlock {
+	const std::vector<Pin<WaitableObject>> &objects;
 	const bool waitAll;
-	std::vector<bool> satisfied;
-	bool completed = false;
-	DWORD result = WAIT_TIMEOUT;
-	std::mutex mutex;
-	std::condition_variable cv;
+	const pthread_t waiter = pthread_self();
+	std::mutex mutex{};
+	std::condition_variable cv{};
+	std::optional<DWORD> result{};
+
+	void attempt() {
+		std::lock_guard lk(mutex);
+		if (!result && (result = tryTake(objects, waitAll, waiter))) {
+			cv.notify_one();
+		}
+	}
+
+	// Runs on the signaling thread. Taking the object here means a ResetEvent right after can't undo the signal.
+	static void notify(void *context) { static_cast<WaitBlock *>(context)->attempt(); }
 };
+
+DWORD waitForObjects(const std::vector<Pin<WaitableObject>> &objects, bool waitAll, DWORD dwMilliseconds) {
+	std::optional<std::chrono::steady_clock::time_point> deadline;
+	if (dwMilliseconds != INFINITE) {
+		deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(static_cast<uint64_t>(dwMilliseconds));
+	}
+
+	// Register first, so we don't miss a signal that comes right after the first attempt.
+	WaitBlock block{objects, waitAll};
+	for (const auto &object : objects) {
+		object->registerWaiter(&block, &WaitBlock::notify);
+	}
+	block.attempt();
+	{
+		std::unique_lock lk(block.mutex);
+		auto done = [&] { return block.result.has_value(); };
+		if (deadline) {
+			block.cv.wait_until(lk, *deadline, done);
+		} else {
+			block.cv.wait(lk, done);
+		}
+	}
+	for (const auto &object : objects) {
+		object->unregisterWaiter(&block);
+	}
+	// Read this last. We may still have been given an object after the timeout.
+	return block.result.value_or(WAIT_TIMEOUT);
+}
 
 struct InitOnceState {
 	std::mutex mutex;
@@ -517,6 +529,7 @@ HANDLE WINAPI CreateMutexW(LPSECURITY_ATTRIBUTES lpMutexAttributes, BOOL bInitia
 	if (lpMutexAttributes && lpMutexAttributes->bInheritHandle) {
 		handleFlags |= HANDLE_FLAG_INHERIT;
 	}
+	auto openLock = wibo::g_namespace.lockForOpen();
 	auto [mu, created] = wibo::g_namespace.getOrCreate(name, [&]() {
 		auto *mu = new MutexObject();
 		if (bInitialOwner) {
@@ -570,8 +583,7 @@ BOOL WINAPI ReleaseMutex(HANDLE hMutex) {
 		}
 	}
 	if (notify) {
-		mu->cv.notify_one();
-		mu->notifyWaiters(false);
+		mu->notifyWaiters();
 	}
 	return TRUE;
 }
@@ -587,6 +599,7 @@ HANDLE WINAPI CreateEventW(LPSECURITY_ATTRIBUTES lpEventAttributes, BOOL bManual
 	if (lpEventAttributes && lpEventAttributes->bInheritHandle) {
 		handleFlags |= HANDLE_FLAG_INHERIT;
 	}
+	auto openLock = wibo::g_namespace.lockForOpen();
 	auto [ev, created] = wibo::g_namespace.getOrCreate(name, [&]() {
 		auto e = new EventObject(bManualReset);
 		e->signaled = bInitialState;
@@ -624,6 +637,7 @@ HANDLE WINAPI CreateSemaphoreW(LPSECURITY_ATTRIBUTES lpSemaphoreAttributes, LONG
 	if (lpSemaphoreAttributes && lpSemaphoreAttributes->bInheritHandle) {
 		hflags |= HANDLE_FLAG_INHERIT;
 	}
+	auto openLock = wibo::g_namespace.lockForOpen();
 	auto [sem, created] = wibo::g_namespace.getOrCreate(name, [&]() -> SemaphoreObject * {
 		if (lMaximumCount <= 0 || lInitialCount < 0 || lInitialCount > lMaximumCount) {
 			return nullptr;
@@ -678,11 +692,8 @@ BOOL WINAPI ReleaseSemaphore(HANDLE hSemaphore, LONG lReleaseCount, PLONG lpPrev
 		sem->signaled = sem->count > 0;
 		shouldNotifyWaitBlocks = sem->count > 0;
 	}
-	for (LONG i = 0; i < lReleaseCount; ++i) {
-		sem->cv.notify_one();
-	}
 	if (shouldNotifyWaitBlocks) {
-		sem->notifyWaiters(false);
+		sem->notifyWaiters();
 	}
 
 	if (lpPreviousCount) {
@@ -761,54 +772,12 @@ DWORD WINAPI WaitForSingleObject(HANDLE hHandle, DWORD dwMilliseconds) {
 	DEBUG_LOG("Waiting on object with type %d\n", static_cast<int>(obj->type));
 
 	switch (obj->type) {
-	case ObjectType::Event: {
-		auto ev = std::move(obj).downcast<EventObject>();
-		std::unique_lock lk(ev->m);
-		bool ok = doWait(lk, ev->cv, [&] { return ev->signaled; });
-		if (!ok) {
-			return WAIT_TIMEOUT;
-		}
-		if (!ev->manualReset) {
-			ev->signaled = false;
-		}
-		return WAIT_OBJECT_0;
-	}
-	case ObjectType::Semaphore: {
-		auto sem = std::move(obj).downcast<SemaphoreObject>();
-		std::unique_lock lk(sem->m);
-		bool ok = doWait(lk, sem->cv, [&] { return sem->count > 0; });
-		if (!ok) {
-			return WAIT_TIMEOUT;
-		}
-		--sem->count;
-		if (sem->count == 0) {
-			sem->signaled = false;
-		}
-		return WAIT_OBJECT_0;
-	}
+	case ObjectType::Event:
+	case ObjectType::Semaphore:
 	case ObjectType::Mutex: {
-		auto mu = std::move(obj).downcast<MutexObject>();
-		pthread_t self = pthread_self();
-		std::unique_lock lk(mu->m);
-		// Recursive acquisition
-		if (mu->ownerValid && pthread_equal(mu->owner, self)) {
-			++mu->recursionCount;
-			return WAIT_OBJECT_0;
-		}
-		bool ok = doWait(lk, mu->cv, [&] { return !mu->ownerValid || mu->abandoned; });
-		if (!ok) {
-			return WAIT_TIMEOUT;
-		}
-		DWORD ret = WAIT_OBJECT_0;
-		if (std::exchange(mu->abandoned, false)) {
-			// Acquire and report abandoned
-			ret = WAIT_ABANDONED;
-		}
-		mu->owner = self;
-		mu->ownerValid = true;
-		mu->recursionCount = 1;
-		mu->signaled = false;
-		return ret;
+		std::vector<Pin<WaitableObject>> objects;
+		objects.push_back(std::move(obj).downcast<WaitableObject>());
+		return waitForObjects(objects, false, dwMilliseconds);
 	}
 	case ObjectType::Thread: {
 		auto th = std::move(obj).downcast<ThreadObject>();
@@ -861,78 +830,7 @@ DWORD WINAPI WaitForMultipleObjects(DWORD nCount, const HANDLE *lpHandles, BOOL 
 		objects[i] = std::move(obj);
 	}
 
-	WaitBlock block(bWaitAll, nCount);
-	for (DWORD i = 0; i < objects.size(); ++i) {
-		objects[i]->registerWaiter(&block, i, &WaitBlock::notify);
-	}
-
-	for (DWORD i = 0; i < objects.size(); ++i) {
-		auto *obj = objects[i].get();
-		bool isSignaled = obj->signaled;
-		bool isAbandoned = false;
-		if (auto *mu = detail::castTo<MutexObject>(obj)) {
-			isAbandoned = mu->abandoned;
-		}
-		if (isSignaled) {
-			block.noteInitial(obj, i, isAbandoned);
-		}
-	}
-
-	DWORD waitResult = WAIT_TIMEOUT;
-	if (!block.isCompleted(waitResult)) {
-		if (dwMilliseconds == 0) {
-			waitResult = WAIT_TIMEOUT;
-		} else {
-			std::optional<std::chrono::steady_clock::time_point> deadline;
-			if (dwMilliseconds != INFINITE) {
-				deadline =
-					std::chrono::steady_clock::now() + std::chrono::milliseconds(static_cast<uint64_t>(dwMilliseconds));
-			}
-			DWORD signaledResult = WAIT_TIMEOUT;
-			bool completed = block.waitUntil(deadline, signaledResult);
-			if (completed) {
-				waitResult = signaledResult;
-			} else {
-				waitResult = WAIT_TIMEOUT;
-			}
-		}
-	}
-
-	for (const auto &object : objects) {
-		object->unregisterWaiter(&block);
-	}
-
-	if (waitResult == WAIT_TIMEOUT) {
-		return WAIT_TIMEOUT;
-	}
-
-	if (waitResult == WAIT_FAILED) {
-		return WAIT_FAILED;
-	}
-
-	auto consume = [&](DWORD index) {
-		if (index < nCount) {
-			WaitForSingleObject(lpHandles[index], 0);
-		}
-	};
-
-	if (bWaitAll) {
-		if (waitResult == WAIT_OBJECT_0) {
-			for (DWORD i = 0; i < nCount; ++i) {
-				consume(i);
-			}
-		} else if (waitResult >= WAIT_ABANDONED && waitResult < WAIT_ABANDONED + nCount) {
-			consume(waitResult - WAIT_ABANDONED);
-		}
-	} else {
-		if (waitResult >= WAIT_OBJECT_0 && waitResult < WAIT_OBJECT_0 + nCount) {
-			consume(waitResult - WAIT_OBJECT_0);
-		} else if (waitResult >= WAIT_ABANDONED && waitResult < WAIT_ABANDONED + nCount) {
-			consume(waitResult - WAIT_ABANDONED);
-		}
-	}
-
-	return waitResult;
+	return waitForObjects(objects, bWaitAll != FALSE, dwMilliseconds);
 }
 
 BOOL WINAPI WaitOnAddress(VOID volatile *Address, PVOID CompareAddress, SIZE_T AddressSize, DWORD dwMilliseconds) {
@@ -1341,6 +1239,8 @@ BOOL WINAPI InitOnceComplete(LPINIT_ONCE lpInitOnce, DWORD dwFlags, LPVOID lpCon
 				setLastError(ERROR_GEN_FAILURE);
 				return FALSE;
 			}
+			// Erase this first. Once the value shows failure, another thread can retry and insert its own state.
+			eraseInitOnceState(lpInitOnce);
 			if (!__atomic_compare_exchange_n(state, &val, finalValue, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
 				continue;
 			}
@@ -1351,7 +1251,6 @@ BOOL WINAPI InitOnceComplete(LPINIT_ONCE lpInitOnce, DWORD dwFlags, LPVOID lpCon
 				syncState->context = markFailed ? GUEST_NULL : contextValue;
 			}
 			syncState->cv.notify_all();
-			eraseInitOnceState(lpInitOnce);
 			return TRUE;
 		}
 		case 3:

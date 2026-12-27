@@ -256,6 +256,6 @@ void LinuxProcessManager::checkPidfd(int pidfd) {
 		}
 	}
 	po->cv.notify_all();
-	po->notifyWaiters(false);
+	po->notifyWaiters();
 }
 

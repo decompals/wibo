@@ -191,7 +191,7 @@ bool DarwinProcessManager::addProcess(Pin<ProcessObject> po) {
 				}
 			}
 			po->cv.notify_all();
-			po->notifyWaiters(false);
+			po->notifyWaiters();
 			return true;
 		}
 		return false;
@@ -274,5 +274,5 @@ void DarwinProcessManager::handleExit(pid_t pid) {
 		}
 	}
 	po->cv.notify_all();
-	po->notifyWaiters(false);
+	po->notifyWaiters();
 }

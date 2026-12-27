@@ -32,15 +32,20 @@ inline bool isPseudo(HANDLE h) noexcept { return reinterpret_cast<int32_t>(h) < 
 Handles::~Handles() { clear(); }
 
 void Handles::clear() {
-	for (auto &entry : mSlots) {
+	// Other threads may still be running when the process exits.
+	std::vector<Entry> slots;
+	{
+		std::unique_lock lk(m);
+		slots.swap(mSlots);
+		mFreeBelow.clear();
+		mFreeAbove.clear();
+		nextIndex = 0;
+	}
+	for (auto &entry : slots) {
 		if (entry.obj) {
 			detail::deref(entry.obj);
 		}
 	}
-	mSlots.clear();
-	mFreeBelow.clear();
-	mFreeAbove.clear();
-	nextIndex = 0;
 }
 
 HANDLE Handles::alloc(Pin<> obj, uint32_t grantedAccess, uint32_t flags) {
@@ -228,6 +233,10 @@ bool Namespace::insert(const std::u16string &name, ObjectBase *obj, bool permane
 }
 
 void Namespace::remove(ObjectBase *obj) {
+	std::lock_guard openLock(mOpenMutex);
+	if (obj->handleCount.load(std::memory_order_relaxed) != 0) {
+		return; // Reopened by name since its last handle was closed
+	}
 	std::unique_lock lk(m);
 	for (auto it = mTable.begin(); it != mTable.end(); ++it) {
 		if (it->second.obj == obj && !it->second.permanent) {
@@ -250,12 +259,12 @@ Pin<> Namespace::get(const std::u16string &name) {
 	return Pin<>::acquire(it->second.obj);
 }
 
-void WaitableObject::registerWaiter(void *context, DWORD index, WaiterCallback cb) {
+void WaitableObject::registerWaiter(void *context, WaiterCallback cb) {
 	if (!cb) {
 		return;
 	}
 	std::lock_guard lk(waitersMutex);
-	waiters.emplace_back(cb, context, index);
+	waiters.emplace_back(cb, context);
 }
 
 void WaitableObject::unregisterWaiter(void *context) {
@@ -265,15 +274,11 @@ void WaitableObject::unregisterWaiter(void *context) {
 		waiters.end());
 }
 
-void WaitableObject::notifyWaiters(bool abandoned) {
-	std::vector<Waiter> snapshot;
-	{
-		std::lock_guard lk(waitersMutex);
-		snapshot = waiters;
-	}
-	for (const auto &w : snapshot) {
+void WaitableObject::notifyWaiters() {
+	std::lock_guard lk(waitersMutex);
+	for (const auto &w : waiters) {
 		if (w.callback) {
-			w.callback(w.context, this, w.index, abandoned);
+			w.callback(w.context);
 		}
 	}
 }

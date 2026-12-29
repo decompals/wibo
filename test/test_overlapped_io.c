@@ -468,6 +468,61 @@ static void test_overlapped_write(void) {
 	TEST_CHECK(CloseHandle(verify));
 }
 
+#define WAIT_ROUNDS 100000
+
+static HANDLE g_server, g_client;
+static volatile LONG g_round, g_finished;
+
+static DWORD WINAPI write_each_round(LPVOID param) {
+	(void)param;
+	for (LONG round = 1; round <= WAIT_ROUNDS; ++round) {
+		while (g_round < round) {
+			Sleep(0);
+		}
+		DWORD written = 0;
+		TEST_CHECK(WriteFile(g_client, "x", 1, &written, NULL));
+	}
+	return 0;
+}
+
+static DWORD WINAPI read_each_round(LPVOID param) {
+	(void)param;
+	for (LONG round = 1; round <= WAIT_ROUNDS; ++round) {
+		OVERLAPPED ov = {0};
+		char byte = 0;
+		TEST_CHECK(!ReadFile(g_server, &byte, 1, NULL, &ov));
+		TEST_CHECK_EQ(ERROR_IO_PENDING, GetLastError());
+		g_round = round;
+		DWORD transferred = 0;
+		TEST_CHECK(GetOverlappedResult(g_server, &ov, &transferred, TRUE));
+		TEST_CHECK_EQ(1U, transferred);
+		g_finished = round;
+	}
+	return 0;
+}
+
+// The read can finish just as we start waiting. We shouldn't get stuck.
+static void test_wait_while_finishing(void) {
+	g_server = CreateNamedPipeA("\\\\.\\pipe\\wibo_finishing", PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED, PIPE_TYPE_BYTE, 1,
+								64, 64, 0, NULL);
+	TEST_CHECK(g_server != INVALID_HANDLE_VALUE);
+	g_client = CreateFileA("\\\\.\\pipe\\wibo_finishing", GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+	TEST_CHECK(g_client != INVALID_HANDLE_VALUE);
+	HANDLE writer = CreateThread(NULL, 0, write_each_round, NULL, 0, NULL);
+	HANDLE reader = CreateThread(NULL, 0, read_each_round, NULL, 0, NULL);
+	TEST_CHECK(writer != NULL && reader != NULL);
+	LONG before = -1;
+	while (WaitForSingleObject(reader, 5000) == WAIT_TIMEOUT) {
+		TEST_CHECK_MSG(g_finished != before, "stuck after round %ld", before);
+		before = g_finished;
+	}
+	TEST_CHECK_EQ(WAIT_OBJECT_0, WaitForSingleObject(writer, 5000));
+	TEST_CHECK(CloseHandle(writer));
+	TEST_CHECK(CloseHandle(reader));
+	TEST_CHECK(CloseHandle(g_client));
+	TEST_CHECK(CloseHandle(g_server));
+}
+
 int main(void) {
 	char tempPath[MAX_PATH] = {0};
 	DWORD len = GetTempPathA((DWORD)sizeof(tempPath), tempPath);
@@ -487,6 +542,7 @@ int main(void) {
 	test_overlapped_write();
 	test_getoverlappedresult_manual_event_signal();
 	test_getoverlappedresult_non_overlapped_handle();
+	test_wait_while_finishing();
 	TEST_CHECK(DeleteFileA(g_tempFilename));
 	return 0;
 }

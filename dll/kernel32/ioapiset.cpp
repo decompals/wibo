@@ -23,7 +23,7 @@ BOOL WINAPI GetOverlappedResult(HANDLE hFile, LPOVERLAPPED lpOverlapped, LPDWORD
 		if (HANDLE waitHandle = kernel32::detail::normalizedOverlappedEventHandle(lpOverlapped)) {
 			WaitForSingleObject(waitHandle, INFINITE);
 		} else if (auto file = wibo::handles().getAs<FileObject>(hFile)) {
-			std::unique_lock lk(file->m);
+			std::unique_lock lk(file->overlappedMutex);
 			file->overlappedCv.wait(lk, [&] { return lpOverlapped->Internal != STATUS_PENDING; });
 		} else {
 			setLastError(ERROR_INVALID_HANDLE);

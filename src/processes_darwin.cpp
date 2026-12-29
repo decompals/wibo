@@ -166,6 +166,8 @@ bool DarwinProcessManager::addProcess(Pin<ProcessObject> po) {
 	if (!po) {
 		return false;
 	}
+	// Locked, so we don't miss a child that exits right away
+	std::lock_guard regLock(m);
 	pid_t pid;
 	{
 		std::lock_guard lk(po->m);
@@ -196,10 +198,7 @@ bool DarwinProcessManager::addProcess(Pin<ProcessObject> po) {
 		}
 		return false;
 	}
-	{
-		std::lock_guard lk(m);
-		mReg.emplace(pid, std::move(po));
-	}
+	mReg.emplace(pid, std::move(po));
 	DEBUG_LOG("ProcessManager: registered pid %d\n", pid);
 	wake();
 	return true;

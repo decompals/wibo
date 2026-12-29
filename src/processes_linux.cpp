@@ -67,7 +67,7 @@ std::unique_ptr<ProcessManagerImpl> createProcessManagerImpl() {
 }
 
 int spawnProcess(char *const argv[], char *const envp[], SpawnProcessInfo &info) {
-	pid_t pid = static_cast<pid_t>(syscall(SYS_clone, CLONE_PIDFD, nullptr, &info.pidfd));
+	pid_t pid = static_cast<pid_t>(syscall(SYS_clone, CLONE_PIDFD | SIGCHLD, nullptr, &info.pidfd));
 	if (pid < 0) {
 		info.pidfd = -1;
 		int err = errno;
@@ -160,6 +160,8 @@ bool LinuxProcessManager::addProcess(Pin<ProcessObject> po) {
 	if (!po) {
 		return false;
 	}
+	// Locked, so we don't miss a child that exits right away
+	std::lock_guard regLock(m);
 	pid_t pid;
 	int pidfd;
 	{
@@ -175,10 +177,7 @@ bool LinuxProcessManager::addProcess(Pin<ProcessObject> po) {
 			return false;
 		}
 	}
-	{
-		std::lock_guard lk(m);
-		mReg.emplace(pidfd, std::move(po));
-	}
+	mReg.emplace(pidfd, std::move(po));
 	DEBUG_LOG("ProcessManager: registered pid %d with pidfd %d\n", pid, pidfd);
 	wake();
 	return true;
@@ -243,12 +242,14 @@ void LinuxProcessManager::checkPidfd(int pidfd) {
 			mReg.erase(it);
 		}
 	}
-	close(pidfd);
 	if (!po) {
+		close(pidfd);
 		return;
 	}
 	{
 		std::lock_guard lk(po->m);
+		// Locked, so TerminateProcess can't use a closed pidfd
+		close(pidfd);
 		po->signaled = true;
 		po->pidfd = -1;
 		if (!po->forcedExitCode) {

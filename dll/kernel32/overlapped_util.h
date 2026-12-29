@@ -14,11 +14,19 @@ inline HANDLE normalizedOverlappedEventHandle(const OVERLAPPED *ov) {
 }
 
 inline void signalOverlappedEvent(FileObject *file, OVERLAPPED *ov, NTSTATUS status, size_t bytesTransferred) {
-	if (ov) {
-		ov->Internal = status;
-		ov->InternalHigh = static_cast<ULONG_PTR>(bytesTransferred);
+	// Read this first. Once Internal is set, the caller may be done with ov.
+	const HANDLE handle = normalizedOverlappedEventHandle(ov);
+	{
+		std::unique_lock<std::mutex> lk;
+		if (file) {
+			lk = std::unique_lock(file->overlappedMutex);
+		}
+		if (ov) {
+			ov->InternalHigh = static_cast<ULONG_PTR>(bytesTransferred);
+			__atomic_store_n(&ov->Internal, status, __ATOMIC_RELEASE);
+		}
 	}
-	if (HANDLE handle = normalizedOverlappedEventHandle(ov)) {
+	if (handle) {
 		if (auto ev = wibo::handles().getAs<EventObject>(handle)) {
 			ev->set();
 		}

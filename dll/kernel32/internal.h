@@ -32,6 +32,7 @@ struct FileObject : FsObject {
 	bool appendOnly = false;
 	bool isPipe = false;
 	// Used to notify overlapped operations without an event handle
+	std::mutex overlappedMutex; // not m, which is held during blocking pipe reads
 	std::condition_variable overlappedCv;
 
 	explicit FileObject(int fd) : FileObject(ObjectType::File, fd) {}

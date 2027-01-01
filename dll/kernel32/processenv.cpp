@@ -293,6 +293,41 @@ DWORD WINAPI GetEnvironmentVariableW(LPCWSTR lpName, LPWSTR lpBuffer, DWORD nSiz
 	return required - 1;
 }
 
+DWORD WINAPI ExpandEnvironmentStringsW(LPCWSTR lpSrc, LPWSTR lpDst, DWORD nSize) {
+	HOST_CONTEXT_GUARD();
+	DEBUG_LOG("ExpandEnvironmentStringsW(%s, %p, %u)\n", lpSrc ? wideStringToString(lpSrc).c_str() : "(null)", lpDst,
+			  nSize);
+	if (!lpSrc || (!lpDst && nSize != 0)) {
+		setLastError(ERROR_INVALID_PARAMETER);
+		return 0;
+	}
+	std::vector<uint16_t> result;
+	for (const uint16_t *cur = lpSrc; *cur;) {
+		const uint16_t *end = cur + 1;
+		while (*end && *end != '%') {
+			++end;
+		}
+		if (*cur == '%' && *end == '%') {
+			std::string name = wideStringToString(cur + 1, static_cast<int>(end - cur - 1));
+			if (auto value = name.empty() ? std::nullopt : getEnvValueForWindows(name)) {
+				auto wideValue = stringToWideString(value->c_str());
+				result.insert(result.end(), wideValue.begin(), wideValue.end() - 1);
+				cur = end + 1;
+				continue;
+			}
+		}
+		// Text, or the name of an unknown variable. The '%' after it may start another one.
+		result.insert(result.end(), cur, end);
+		cur = end;
+	}
+	result.push_back(0);
+	DWORD required = static_cast<DWORD>(result.size());
+	if (nSize >= required) {
+		std::copy(result.begin(), result.end(), lpDst);
+	}
+	return required;
+}
+
 BOOL WINAPI SetEnvironmentVariableA(LPCSTR lpName, LPCSTR lpValue) {
 	HOST_CONTEXT_GUARD();
 	DEBUG_LOG("SetEnvironmentVariableA(%s, %s)\n", lpName ? lpName : "(null)", lpValue ? lpValue : "(null)");

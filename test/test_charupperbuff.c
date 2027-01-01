@@ -5,6 +5,7 @@
 int main(void) {
 	char text[] = "ab";
 	WCHAR buffer[] = {'a', 'B', 0, 'c', 'x'};
+	WCHAR wide[] = L"ab";
 	DWORD result;
 
 	result = CharUpperBuffW(buffer, 4);
@@ -19,5 +20,9 @@ int main(void) {
 	TEST_CHECK(CharNextA(text) == text + 1);
 	TEST_CHECK(CharNextA(text + 1) == text + 2);
 	TEST_CHECK(CharNextA(text + 2) == text + 2);
+
+	TEST_CHECK(CharNextW(wide) == wide + 1);
+	TEST_CHECK(CharNextW(wide + 1) == wide + 2);
+	TEST_CHECK(CharNextW(wide + 2) == wide + 2);
 	return 0;
 }

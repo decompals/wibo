@@ -52,6 +52,17 @@ DWORD hashSizeForAlgid(ALG_ID algid) {
 	}
 }
 
+BOOL acquireContext(HCRYPTPROV *phProv) {
+	// to quote the guy above me: screw them for now
+	static int dummyProvider = 42;
+	if (!phProv) {
+		kernel32::setLastError(ERROR_INVALID_PARAMETER);
+		return FALSE;
+	}
+	*phProv = static_cast<HCRYPTPROV>(reinterpret_cast<uintptr_t>(&dummyProvider));
+	return TRUE;
+}
+
 } // namespace
 
 namespace advapi32 {
@@ -64,19 +75,20 @@ BOOL WINAPI CryptReleaseContext(HCRYPTPROV hProv, DWORD dwFlags) {
 	return TRUE;
 }
 
+BOOL WINAPI CryptAcquireContextA(HCRYPTPROV *phProv, LPCSTR pszContainer, LPCSTR pszProvider, DWORD dwProvType,
+								 DWORD dwFlags) {
+	HOST_CONTEXT_GUARD();
+	DEBUG_LOG("STUB: CryptAcquireContextA(%p, %s, %s, %u, %u)\n", phProv, pszContainer ? pszContainer : "(null)",
+			  pszProvider ? pszProvider : "(null)", dwProvType, dwFlags);
+	return acquireContext(phProv);
+}
+
 BOOL WINAPI CryptAcquireContextW(HCRYPTPROV *phProv, LPCWSTR pszContainer, LPCWSTR pszProvider, DWORD dwProvType,
 								 DWORD dwFlags) {
 	HOST_CONTEXT_GUARD();
 	DEBUG_LOG("STUB: CryptAcquireContextW(%p, %p, %p, %u, %u)\n", phProv, pszContainer, pszProvider, dwProvType,
 			  dwFlags);
-	// to quote the guy above me: screw them for now
-	static int dummyProvider = 42;
-	if (!phProv) {
-		kernel32::setLastError(ERROR_INVALID_PARAMETER);
-		return FALSE;
-	}
-	*phProv = static_cast<HCRYPTPROV>(reinterpret_cast<uintptr_t>(&dummyProvider));
-	return TRUE;
+	return acquireContext(phProv);
 }
 
 BOOL WINAPI CryptGenRandom(HCRYPTPROV hProv, DWORD dwLen, BYTE *pbBuffer) {

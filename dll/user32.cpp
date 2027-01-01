@@ -53,6 +53,12 @@ LPSTR WINAPI CharNextA(LPCSTR lpsz) {
 	return const_cast<LPSTR>(*lpsz ? lpsz + 1 : lpsz);
 }
 
+LPWSTR WINAPI CharNextW(LPCWSTR lpsz) {
+	HOST_CONTEXT_GUARD();
+	DEBUG_LOG("CharNextW(%p)\n", lpsz);
+	return const_cast<LPWSTR>(*lpsz ? lpsz + 1 : lpsz);
+}
+
 int WINAPI LoadStringA(HMODULE hInstance, UINT uID, LPSTR lpBuffer, int cchBufferMax) {
 	HOST_CONTEXT_GUARD();
 	DEBUG_LOG("LoadStringA(%p, %u, %p, %d)\n", hInstance, uID, lpBuffer, cchBufferMax);

@@ -29,3 +29,11 @@ BEGIN
         VALUE "Translation", 0x0409, 1200
     END
 END
+
+// A message table with an ANSI message 7 and a Unicode message 8
+1 11
+BEGIN
+    1L, 7L, 8L, 16L,
+    12, 0, "seven\r\n\0",
+    24, 1, L"eight %1\0\0"
+END

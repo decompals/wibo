@@ -71,6 +71,17 @@ int main(void) {
     TEST_CHECK_STR_EQ("1.2.3-test", productVersion);
 
     free(infoBuffer);
+    WCHAR message[32];
+    DWORD_PTR args[] = {(DWORD_PTR)L"args"};
+    TEST_CHECK_EQ(7, FormatMessageW(FORMAT_MESSAGE_FROM_HMODULE, NULL, 7, 0, message, 32, NULL));
+    TEST_CHECK(wcscmp(L"seven\r\n", message) == 0);
+    TEST_CHECK_EQ(10, FormatMessageW(FORMAT_MESSAGE_FROM_HMODULE | FORMAT_MESSAGE_ARGUMENT_ARRAY,
+                                     GetModuleHandleW(NULL), 8, 0, message, 32, (va_list *)args));
+    TEST_CHECK(wcscmp(L"eight args", message) == 0);
+    SetLastError(0);
+    TEST_CHECK_EQ(0, FormatMessageW(FORMAT_MESSAGE_FROM_HMODULE, NULL, 9, 0, message, 32, NULL));
+    TEST_CHECK_EQ(ERROR_MR_MID_NOT_FOUND, GetLastError());
+
     puts("resource metadata validated");
     return EXIT_SUCCESS;
 }

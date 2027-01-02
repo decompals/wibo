@@ -555,6 +555,7 @@ if (WIBO_ENABLE_FIXTURE_TESTS)
         wibo_add_fixture_bin(NAME test_sync_ex SOURCES test/test_sync_ex.c)
         wibo_add_fixture_bin(NAME test_wait_on_address SOURCES test/test_wait_on_address.c COMPILE_OPTIONS -lsynchronization)
         wibo_add_fixture_bin(NAME test_env_strings SOURCES test/test_env_strings.c)
+        wibo_add_fixture_bin(NAME test_rpcrt4 SOURCES test/test_rpcrt4.c COMPILE_OPTIONS -lrpcrt4)
 
         # DLLs for fixture tests
         wibo_add_fixture_dll(NAME external_exports SOURCES test/external_exports.c)

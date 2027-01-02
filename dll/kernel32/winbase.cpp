@@ -8,6 +8,7 @@
 #include "internal.h"
 #include "mimalloc/types.h"
 #include "modules.h"
+#include "resources.h"
 #include "strutil.h"
 #include "types.h"
 
@@ -48,6 +49,192 @@ constexpr ATOM kMinIntegerAtom = 0x0001;
 constexpr ATOM kMaxIntegerAtom = 0xBFFF;
 constexpr ATOM kMinStringAtom = 0xC000;
 constexpr ATOM kMaxStringAtom = 0xFFFF;
+
+constexpr DWORD FORMAT_MESSAGE_IGNORE_INSERTS = 0x0200;
+constexpr DWORD FORMAT_MESSAGE_FROM_STRING = 0x0400;
+constexpr DWORD FORMAT_MESSAGE_FROM_HMODULE = 0x0800;
+constexpr DWORD FORMAT_MESSAGE_ARGUMENT_ARRAY = 0x2000;
+
+constexpr uint32_t RT_MESSAGETABLE = 11;
+constexpr WORD MESSAGE_RESOURCE_UNICODE = 0x0001;
+
+struct MESSAGE_RESOURCE_BLOCK {
+	DWORD LowId;
+	DWORD HighId;
+	DWORD OffsetToEntries;
+};
+
+struct MESSAGE_RESOURCE_ENTRY {
+	WORD Length;
+	WORD Flags;
+};
+
+bool findMessage(HMODULE module, DWORD messageId, std::u16string &message) {
+	wibo::Executable *executable = wibo::executableFromModule(module);
+	wibo::ResourceLocation location;
+	if (!executable || !executable->findResource(wibo::ResourceIdentifier::fromID(RT_MESSAGETABLE),
+												 wibo::ResourceIdentifier::fromID(1), std::nullopt, location)) {
+		kernel32::setLastError(ERROR_RESOURCE_TYPE_NOT_FOUND);
+		return false;
+	}
+	const auto *table = static_cast<const uint8_t *>(location.data);
+	const DWORD blockCount = *reinterpret_cast<const DWORD *>(table);
+	const auto *blocks = reinterpret_cast<const MESSAGE_RESOURCE_BLOCK *>(table + sizeof(DWORD));
+	for (DWORD i = 0; i < blockCount; ++i) {
+		if (messageId < blocks[i].LowId || messageId > blocks[i].HighId) {
+			continue;
+		}
+		const auto *entry = reinterpret_cast<const MESSAGE_RESOURCE_ENTRY *>(table + blocks[i].OffsetToEntries);
+		for (DWORD id = blocks[i].LowId; id < messageId; ++id) {
+			entry = reinterpret_cast<const MESSAGE_RESOURCE_ENTRY *>(reinterpret_cast<const uint8_t *>(entry) +
+																	 entry->Length);
+		}
+		// The text is padded with zeros
+		const size_t size = entry->Length - sizeof(*entry);
+		if (entry->Flags & MESSAGE_RESOURCE_UNICODE) {
+			const auto *text = reinterpret_cast<const uint16_t *>(entry + 1);
+			message.assign(text, text + wstrnlen(text, size / sizeof(uint16_t)));
+		} else {
+			const auto *text = reinterpret_cast<const unsigned char *>(entry + 1);
+			message.assign(text, text + strnlen(reinterpret_cast<const char *>(text), size));
+		}
+		return true;
+	}
+	kernel32::setLastError(ERROR_MR_MID_NOT_FOUND);
+	return false;
+}
+
+// Appends one insert, formatted by the printf specification that stands between the exclamation marks
+bool appendInsert(std::u16string &result, const std::string &specification, DWORD argument) {
+	size_t pos = specification.find_first_not_of("-+ #0");
+	pos = std::min(pos, specification.size());
+	std::string hostFormat = "%" + specification.substr(0, pos);
+	const bool leftAlign = hostFormat.find('-') != std::string::npos;
+	const auto readNumber = [&] {
+		size_t value = 0;
+		for (; pos < specification.size() && specification[pos] >= '0' && specification[pos] <= '9'; ++pos) {
+			value = std::min<size_t>(value * 10 + static_cast<size_t>(specification[pos] - '0'), 0xFFFF);
+		}
+		return value;
+	};
+	// TODO: `*` as width or precision, which reads the value from the arguments. Fails as an unknown type for now.
+	const size_t width = readNumber();
+	size_t precision = std::string::npos;
+	if (pos < specification.size() && specification[pos] == '.') {
+		++pos;
+		precision = readNumber();
+	}
+	const std::string type = specification.substr(pos);
+
+	std::u16string text;
+	if (type == "s" || type == "ls" || type == "ws" || type == "S" || type == "hs") {
+		if (!argument) {
+			text = u"(null)";
+		} else if (type == "S" || type == "hs") {
+			const auto *string = fromGuestPtr<const unsigned char>(argument);
+			text.assign(string, string + strnlen(reinterpret_cast<const char *>(string), precision));
+		} else {
+			const auto *string = fromGuestPtr<const uint16_t>(argument);
+			text.assign(string, string + wstrnlen(string, precision));
+		}
+		text.resize(std::min(text.size(), precision));
+	} else if (type == "c" || type == "lc" || type == "wc") {
+		text.assign(1, static_cast<char16_t>(argument));
+	} else if (type == "C" || type == "hc") {
+		text.assign(1, static_cast<unsigned char>(argument));
+	} else {
+		unsigned int value = argument;
+		char conversion = type.empty() ? '\0' : type.back();
+		if (type.size() == 2 && type.front() == 'h') {
+			value = conversion == 'd' || conversion == 'i' ? static_cast<unsigned int>(static_cast<int16_t>(argument))
+														   : static_cast<uint16_t>(argument);
+		} else if (type.size() != 1 && !(type.size() == 2 && type.front() == 'l')) {
+			return false;
+		}
+		if (!conversion || !std::strchr("diouxX", conversion)) {
+			return false;
+		}
+		if (width) {
+			hostFormat += std::to_string(width);
+		}
+		if (precision != std::string::npos) {
+			hostFormat += "." + std::to_string(precision);
+		}
+		hostFormat += conversion;
+		const int length = std::snprintf(nullptr, 0, hostFormat.c_str(), value);
+		std::string number(static_cast<size_t>(length) + 1, '\0');
+		std::snprintf(number.data(), number.size(), hostFormat.c_str(), value);
+		result.append(number.begin(), number.end() - 1);
+		return true;
+	}
+	const size_t padding = width > text.size() ? width - text.size() : 0;
+	result.append(leftAlign ? 0 : padding, u' ').append(text).append(leftAlign ? padding : 0, u' ');
+	return true;
+}
+
+bool formatMessage(const std::u16string &message, bool ignoreInserts, const DWORD *arguments, std::u16string &result) {
+	for (size_t i = 0; i < message.size(); ++i) {
+		const char16_t ch = message[i];
+		if (ch == u'\r' || ch == u'\n') {
+			if (ch == u'\r' && i + 1 < message.size() && message[i + 1] == u'\n') {
+				++i;
+			}
+			result += u"\r\n";
+			continue;
+		}
+		if (ch != u'%') {
+			result += ch;
+			continue;
+		}
+		if (++i == message.size()) {
+			return false;
+		}
+		const char16_t escape = message[i];
+		if (escape == u'0') {
+			break;
+		}
+		if (escape < u'1' || escape > u'9') {
+			switch (escape) {
+			case u'n':
+				result += u"\r\n";
+				break;
+			case u'r':
+				result += u'\r';
+				break;
+			case u't':
+				result += u'\t';
+				break;
+			default:
+				result += escape;
+				break;
+			}
+			continue;
+		}
+		if (ignoreInserts) {
+			result += u'%';
+			result += escape;
+			continue;
+		}
+		size_t number = escape - u'0';
+		if (i + 1 < message.size() && message[i + 1] >= u'0' && message[i + 1] <= u'9') {
+			number = number * 10 + (message[++i] - u'0');
+		}
+		std::string specification = "s";
+		if (i + 1 < message.size() && message[i + 1] == u'!') {
+			const size_t end = message.find(u'!', i + 2);
+			if (end == std::u16string::npos) {
+				return false;
+			}
+			specification.assign(message.begin() + static_cast<ptrdiff_t>(i) + 2,
+								 message.begin() + static_cast<ptrdiff_t>(end));
+			i = end;
+		}
+		if (!arguments || !appendInsert(result, specification, arguments[number - 1])) {
+			return false;
+		}
+	}
+	return true;
+}
 
 SIZE_T clampToSizeT(uint64_t value) {
 	constexpr uint64_t kMaxSizeT = static_cast<uint64_t>(std::numeric_limits<SIZE_T>::max());
@@ -633,6 +820,51 @@ DWORD WINAPI FormatMessageA(DWORD dwFlags, LPCVOID lpSource, DWORD dwMessageId, 
 	}
 	setLastError(ERROR_CALL_NOT_IMPLEMENTED);
 	return 0;
+}
+
+DWORD WINAPI FormatMessageW(DWORD dwFlags, LPCVOID lpSource, DWORD dwMessageId, DWORD dwLanguageId, LPWSTR lpBuffer,
+							DWORD nSize, GUEST_PTR *Arguments) {
+	HOST_CONTEXT_GUARD();
+	DEBUG_LOG("FormatMessageW(%#x, %p, %u, %u, %p, %u, %p)\n", dwFlags, lpSource, dwMessageId, dwLanguageId, lpBuffer,
+			  nSize, Arguments);
+
+	const DWORD source = dwFlags & (FORMAT_MESSAGE_FROM_STRING | FORMAT_MESSAGE_FROM_HMODULE);
+	const DWORD supported = source | FORMAT_MESSAGE_IGNORE_INSERTS | FORMAT_MESSAGE_ARGUMENT_ARRAY;
+	if (!source || (dwFlags & ~supported)) {
+		DEBUG_LOG("FormatMessageW: unsupported flags %#x\n", dwFlags);
+		setLastError(ERROR_CALL_NOT_IMPLEMENTED);
+		return 0;
+	}
+	if (!lpBuffer) {
+		setLastError(ERROR_INVALID_PARAMETER);
+		return 0;
+	}
+
+	std::u16string message;
+	if (source & FORMAT_MESSAGE_FROM_STRING) {
+		const auto *text = static_cast<const uint16_t *>(lpSource);
+		message.assign(text, text + wstrlen(text));
+	} else if (!findMessage(static_cast<HMODULE>(toGuestPtr(lpSource)), dwMessageId, message)) {
+		return 0;
+	}
+
+	// The guest's va_list points to its arguments, which lie like an array on its stack
+	const DWORD *arguments = nullptr;
+	if (Arguments) {
+		arguments = (dwFlags & FORMAT_MESSAGE_ARGUMENT_ARRAY) ? reinterpret_cast<const DWORD *>(Arguments)
+															  : fromGuestPtr<const DWORD>(*Arguments);
+	}
+	std::u16string result;
+	if (!formatMessage(message, dwFlags & FORMAT_MESSAGE_IGNORE_INSERTS, arguments, result)) {
+		setLastError(ERROR_INVALID_PARAMETER);
+		return 0;
+	}
+	if (result.size() >= nSize) {
+		setLastError(ERROR_INSUFFICIENT_BUFFER);
+		return 0;
+	}
+	std::copy_n(result.c_str(), result.size() + 1, lpBuffer);
+	return static_cast<DWORD>(result.size());
 }
 
 PVOID WINAPI EncodePointer(PVOID Ptr) {

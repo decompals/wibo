@@ -83,5 +83,14 @@ int main(void) {
 	TEST_CHECK(!foundTmp);
 	FreeEnvironmentStringsA(env);
 
+	TEST_CHECK(SetEnvironmentVariableA("WIBO_TEST_VALUE", "abc"));
+	WCHAR wide[32];
+	const WCHAR source[] = L"%WIBO_TEST_VALUE%\\%wibo_none%WIBO_TEST_VALUE%5%";
+	const WCHAR expanded[] = L"abc\\%wibo_noneabc5%";
+	TEST_CHECK_EQ(ARRAYSIZE(expanded), ExpandEnvironmentStringsW(source, NULL, 0));
+	TEST_CHECK_EQ(ARRAYSIZE(expanded), ExpandEnvironmentStringsW(source, wide, ARRAYSIZE(expanded) - 1));
+	TEST_CHECK_EQ(ARRAYSIZE(expanded), ExpandEnvironmentStringsW(source, wide, ARRAYSIZE(wide)));
+	TEST_CHECK_MSG(wcscmp(expanded, wide) == 0, "got: %ls", wide);
+
 	return EXIT_SUCCESS;
 }

@@ -117,6 +117,7 @@ bool appendInsert(std::u16string &result, const std::string &specification, DWOR
 		}
 		return value;
 	};
+	// TODO: `*` as width or precision, which reads the value from the arguments. Fails as an unknown type for now.
 	const size_t width = readNumber();
 	size_t precision = std::string::npos;
 	if (pos < specification.size() && specification[pos] == '.') {
